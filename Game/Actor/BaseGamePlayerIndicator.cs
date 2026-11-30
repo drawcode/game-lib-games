@@ -69,6 +69,18 @@ public class BaseGamePlayerIndicator : GameObjectBehavior {
 
     float currentLateTickTime = .3f;
 
+    // Per-app look dials (additive; the defaults leave every game as it was).
+    //   typeSizeBoost  multiplies each indicator-<type> visual once, when it is created. Unlike
+    //                  GameIndicatorConfigs.scale it also reaches coins and pickups, whose
+    //                  path never measures a distance and so never runs the distance scale.
+    //   appearPopScale >1 = when an indicator becomes visible its visual starts this much
+    //                  bigger and eases back over appearPopSeconds, so a new dot is noticed.
+    public static float typeSizeBoost = 1f;
+    public static float appearPopScale = 1f;
+    public static float appearPopSeconds = .35f;
+
+    Vector3 typeBaseScale = Vector3.one;
+
     public virtual void Start() {
         SetCamera(Camera.main);
     }
@@ -341,7 +353,8 @@ public class BaseGamePlayerIndicator : GameObjectBehavior {
 
                 indicator.transform.parent = indicatorObject.transform;
                 indicator.ResetPosition();
-                indicator.transform.localScale = indicator.transform.localScale * .1f;
+                indicator.transform.localScale = indicator.transform.localScale * .1f * typeSizeBoost;
+                typeBaseScale = indicator.transform.localScale;
 
                 if (indicator != null) {
 
@@ -395,10 +408,28 @@ public class BaseGamePlayerIndicator : GameObjectBehavior {
         if (!visible) {
             visible = true;
             indicatorObject.Show();
+            AppearPop();
             //LogUtil.Log("ShowIndicator:visible:" + visible);
 
         }
         ScaleIndicator(currentDistance);
+    }
+
+    void AppearPop() {
+        if (appearPopScale <= 1f || gamePlayerIndicatorItem == null) {
+            return;
+        }
+
+        Transform t = gamePlayerIndicatorItem.transform;
+
+        t.localScale = typeBaseScale * appearPopScale;
+
+        TweenMeta popMeta = TweenUtil.GetMetaDefault(
+            TweenLib.internalEasing, t.gameObject,
+            appearPopSeconds, 0f, false,
+            TweenCoord.local, TweenEaseType.backEaseOut, TweenLoopType.once);
+
+        TweenUtil.ScaleToObject(popMeta, typeBaseScale);
     }
 
     public virtual void HideIndicator() {
