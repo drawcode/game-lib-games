@@ -175,7 +175,9 @@ namespace Game.Race.Tests {
                 codes[i] = "vehicle-bike-dirt-1";
             }
 
-            Assert.IsTrue(GameRacerLook.BeginRace(roots, mounts, codes, 1, 11u, "", null));
+            // empty bike picks: null would read the live profile (racer-vehicle-skin-<family> = "random" on a profile that
+            // ever picked random), and the default pick must not depend on the saved profile
+            Assert.IsTrue(GameRacerLook.BeginRace(roots, mounts, codes, 1, 11u, "", new Dictionary<string, string>()));
 
             // the player keeps the default (first row); every body shows the skin its code names
             Assert.AreEqual("bike-dirt-skin-01", GameRacerLook.bikeCodes[1]);
