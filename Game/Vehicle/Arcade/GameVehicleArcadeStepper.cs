@@ -39,8 +39,10 @@ public static class GameVehicleArcadeStepper {
         }
     }
 
+    // Public so EditMode tests can start from the same state a fresh Play gets: Bikes runs Play without a domain reload, so
+    // a race left the stepper on in an Editor that has been in Play.
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-    private static void Reset() {
+    public static void Reset() {
         enabled = false;
         onFixedStep = null;
         onBump = null;

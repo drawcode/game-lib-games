@@ -13,6 +13,7 @@ namespace Game.Race.Tests {
 
         [SetUp]
         public void SetUp() {
+            GameVehicleArcadeStepper.Reset();
             go = new GameObject("stepper-test");
             arcade = go.AddComponent<GameVehicleArcade>();
             GameVehicleArcadeStepper.Remove(arcade);
