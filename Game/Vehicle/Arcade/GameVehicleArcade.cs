@@ -1,4 +1,5 @@
 #if USE_AGNOSTIC_VEHICLE
+using Agnostic.Control;
 using Agnostic.Core;
 using Agnostic.Vehicle;
 
@@ -25,6 +26,9 @@ using UnityEngine;
 //   when any flag is set.
 // - Stepper: with GameVehicleArcadeStepper.enabled, one central clock steps every arcade (StepOnce, EndFrame) so
 //   vehicle-vs-vehicle contact runs in phase; off by default, and then Update steps this vehicle alone as before.
+// - Control slot (FT16): each bike owns one Agnostic.Control.ControlSlot (AttachSlot). A ridden or AI-driven step reads
+//   slot.Tick(step).input: the rider path hands its mapped input to slot.local, the AI path samples the slot's ai source
+//   (the driverOverride + StickMapper, one call), and a net source (later) replaces either. No slot = the old direct path.
 // - Statics: Bikes enters Play without a domain reload; the registration below runs again on every Play.
 // The race's AI rider (or a test autopilot) on GameVehicleArcade.driverOverride: called once per fixed step before
 // the input is mapped. Sticks are in the frame of the yaw it leaves in cameraYaw (the camera's yaw on entry).
@@ -92,6 +96,14 @@ public class GameVehicleArcade : MonoBehaviour, IGameVehicleMountDriver {
 
     public GameVehicleArcadeConfig config { get; private set; }
 
+    // FT16: the slot that feeds this bike's input. Init attaches one with a serial-seeded id; a race re-attaches
+    // with ids from its seed (GameRace.Begin), so a replay names the same slot the same way.
+    public const int slotTimeoutTicks = 120;
+    public const int slotNetCapacity = 16;
+    public ControlSlot slot { get; private set; }
+    private SlotAiSource slotAi;
+    private static int slotSerial;     // numbers the default slot ids of bikes outside a race
+
     // This vehicle's tuning (D28): a copy of config.tuning with the upgrade levels applied. Every read in the host, the
     // stepper, the race and the assist uses this, never config.tuning, so the cached per-code config stays untouched.
     public VehicleTuning tuning;
@@ -157,6 +169,62 @@ public class GameVehicleArcade : MonoBehaviour, IGameVehicleMountDriver {
         return (clone >= 0 ? name.Substring(0, clone) : name).Trim();
     }
 
+    public void AttachSlot(SlotId id) {
+        slot = new ControlSlot(id, slotTimeoutTicks, slotNetCapacity);
+        slotAi = new SlotAiSource(this);
+        slot.SetAi(slotAi);
+    }
+
+    // The slot's ai source: the bike's own driverOverride (the race AI or a test autopilot) and the stick mapping, so an AI
+    // slot yields exactly the input the direct path mapped. Neutral input while no driver is set.
+    private sealed class SlotAiSource : IInputSource {
+
+        private readonly GameVehicleArcade owner;
+        public float yaw;
+
+        public SlotAiSource(GameVehicleArcade owner) {
+            this.owner = owner;
+        }
+
+        public void Sample(int tick, ref VehicleInput input) {
+
+            if (owner.driverOverride == null) {
+                input = default(VehicleInput);
+                return;
+            }
+
+            float driverYaw = yaw;
+            owner.driverOverride.Drive(owner, owner.stepCount, ref owner.sticks, ref driverYaw);
+            yaw = driverYaw;
+            input = StickMapper.Map(in owner.sticks, driverYaw, in owner.state, in owner.controlTuning);
+        }
+    }
+
+    // One step's input through the slot. The rider's mapped sticks are the local source (the device); the race AI is the
+    // ai source. A slot a peer holds (net) keeps its source: only the local/ai choice follows the bike's driver.
+    private VehicleInput SlotInputFor(bool ai, float cameraYaw) {
+
+        if (slot.current != SlotSource.net) {
+            slot.Use(ai ? SlotSource.ai : SlotSource.local);
+        }
+
+        if (ai) {
+            slotAi.yaw = cameraYaw;
+        }
+        else {
+            VehicleInput mapped = StickMapper.Map(in sticks, cameraYaw, in state, in controlTuning);
+            slot.local.Set(in mapped);
+        }
+
+        SlotInput got = slot.Tick(stepCount);
+
+        if (ai) {
+            stepCameraYaw = slotAi.yaw;
+        }
+
+        return got.input;
+    }
+
     public void Init(GameVehicleArcadeConfig c) {
 
         config = c;
@@ -201,6 +269,11 @@ public class GameVehicleArcade : MonoBehaviour, IGameVehicleMountDriver {
         ride = new GameVehicleArcadeRide(GetComponentInChildren<Animation>(true), c.ridePresets);
         stunt = c.stunt.enabled != 0 ? new GameVehicleStunt() : null;
         ResolveControl();
+
+        if (slot == null) {
+            AttachSlot(SlotId.FromSeed(0x42494B45u, ++slotSerial));
+        }
+
         ResetAt(transform.position, transform.rotation);
     }
 
@@ -435,13 +508,19 @@ public class GameVehicleArcade : MonoBehaviour, IGameVehicleMountDriver {
             input = default(VehicleInput);
         }
         else if (driverOverride != null) {
-            float driverYaw = cameraYaw;
-            driverOverride.Drive(this, stepCount, ref sticks, ref driverYaw);
-            stepCameraYaw = driverYaw;
-            input = StickMapper.Map(in sticks, driverYaw, in state, in controlTuning);
+
+            if (slot != null) {
+                input = SlotInputFor(true, cameraYaw);
+            }
+            else {
+                float driverYaw = cameraYaw;
+                driverOverride.Drive(this, stepCount, ref sticks, ref driverYaw);
+                stepCameraYaw = driverYaw;
+                input = StickMapper.Map(in sticks, driverYaw, in state, in controlTuning);
+            }
         }
         else if (rider != null) {
-            input = StickMapper.Map(in sticks, cameraYaw, in state, in controlTuning);
+            input = slot != null ? SlotInputFor(false, cameraYaw) : StickMapper.Map(in sticks, cameraYaw, in state, in controlTuning);
 
             if (assistWanted && assist == null && assistFactory != null) {
                 assist = assistFactory(this);
