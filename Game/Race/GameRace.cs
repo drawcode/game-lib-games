@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using UnityEngine;
 
 using Agnostic.Core;
+using Agnostic.Control;
 using Agnostic.Racing;
 using Agnostic.Vehicle;
 
@@ -311,6 +312,9 @@ public static class GameRace {
             mount.arcade = arcade;
             arcades[i] = arcade;
             arcade.hold = true;
+
+            // FT16: one control slot per rider, named from the race seed and the grid index.
+            arcade.AttachSlot(SlotId.FromSeed(seed, i));
 
             if (isPlayer) {
                 playerMount = mount;
