@@ -65,6 +65,25 @@ namespace Game.Race.Tests {
         }
 
         [Test]
+        public void FollowSizeParsesAndSizesTheFollowCamera() {
+            JsonData row = JsonMapper.ToObject("{\"code\":\"t\",\"data\":{\"tuning\":{},\"camera\":{\"mode\":\"follow\",\"followSize\":11}}}");
+            GameVehicleArcadeConfig c = GameVehicleArcadeData.Parse(row);
+            Assert.AreEqual(11f, c.cameraFollowSize, 1e-5f);
+            arcade.Init(c);
+            rig.Apply(GameCameraModes.follow, arcade);
+            Assert.AreEqual(11f, cam.orthographicSize, 1e-5f);
+            Assert.IsFalse(rig.isIso);
+        }
+
+        [Test]
+        public void NoFollowSizeKeepsTheSceneSize() {
+            arcade.Init(GameVehicleArcadeData.Parse(JsonMapper.ToObject("{\"code\":\"t\",\"data\":{\"tuning\":{},\"camera\":{\"mode\":\"follow\"}}}")));
+            Assert.AreEqual(0f, arcade.config.cameraFollowSize);
+            rig.Apply(GameCameraModes.follow, arcade);
+            Assert.AreEqual(14f, cam.orthographicSize, 1e-5f);
+        }
+
+        [Test]
         public void BlockParsesDegreesToRadiansWithCoreYaw() {
             JsonData row = JsonMapper.ToObject("{\"code\":\"t\",\"data\":{\"tuning\":{},\"camera\":{\"mode\":\"iso\"," +
                 "\"yawDeg\":45,\"pitchDeg\":40,\"sizeMax\":28,\"inset\":{\"b\":0.25}}}}");

@@ -28,6 +28,7 @@ public class GameVehicleArcadeConfig {
     public Vector3 wheelAxis = Vector3.right;    // data.host.wheel_axis: local spin axis, sign = forward roll
     public FrameTuning camera = FrameTuning.Defaults();   // data.camera (D21): enabled 0 without the block
     public string cameraMode = GameCameraModes.follow;    // data.camera.mode: the default until the player picks
+    public float cameraFollowSize;                        // data.camera.followSize: ortho size of the follow camera (0 = the scene's own)
 }
 
 // game-vehicle-data rows, read raw with LitJson: the typed GameVehicle loader keeps no `tuning` block. A row
@@ -152,6 +153,7 @@ public static class GameVehicleArcadeData {
             c.camera = ParseFrame(data["camera"]);
             string mode = VehicleTuningJson.Str(data["camera"], "mode");
             c.cameraMode = mode == GameCameraModes.iso ? GameCameraModes.iso : GameCameraModes.follow;
+            c.cameraFollowSize = VehicleTuningJson.Has(data["camera"], "followSize") ? Mathf.Max(0f, VehicleTuningJson.Number(data["camera"]["followSize"], 0f)) : 0f;
         }
 
         return c;
