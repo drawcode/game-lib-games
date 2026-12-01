@@ -122,6 +122,25 @@ public class GameCameraIsoRig : MonoBehaviour {
     // data row.
     public void Apply(string mode, GameVehicleArcade arcade) {
         Apply(mode, arcade != null && arcade.config != null ? arcade.config.camera : FrameTuning.Defaults(), arcade);
+
+        if (!isIso && arcade != null && arcade.config != null && arcade.config.cameraFollowSize > 0f) {
+            ApplyFollowSize(arcade.config.cameraFollowSize);
+        }
+    }
+
+    // The follow camera's resting framing: data.camera.followSize is the ortho size of CameraMain and its ground children
+    // (the scene ships 14). Follow has no other writer of the size, so this is the one place the default lives.
+    private void ApplyFollowSize(float size) {
+
+        if (cam == null || !cam.orthographic) {
+            return;
+        }
+
+        foreach (Camera c in GetComponentsInChildren<Camera>(true)) {
+            if (c.orthographic) {
+                c.orthographicSize = size;
+            }
+        }
     }
 
     public void Apply(string mode, FrameTuning tuning, GameVehicleArcade arcade) {
