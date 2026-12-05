@@ -79,7 +79,18 @@ public class BaseGamePlayerIndicator : GameObjectBehavior {
     public static float appearPopScale = 1f;
     public static float appearPopSeconds = .35f;
 
+    //   closePulseDistance >0 = when a SHOWN indicator's target comes within this many world units
+    //                  of the player, the visual pops once (closePulseScale, same ease as the
+    //                  appear pop), so "you're nearly there, it's just off screen" reads. Re-arms
+    //                  once the target is back beyond closePulseDistance * closePulseRearm, so
+    //                  hovering at the edge of the range doesn't strobe. 0 = off.
+    public static float closePulseDistance = 0f;
+    public static float closePulseScale = 1.6f;
+    public static float closePulseRearm = 1.3f;
+
     Vector3 typeBaseScale = Vector3.one;
+    bool closePulseArmed = true;
+    Coroutine pulseRoutine;
 
     public virtual void Start() {
         SetCamera(Camera.main);
@@ -376,6 +387,7 @@ public class BaseGamePlayerIndicator : GameObjectBehavior {
     public virtual void SetTarget(Transform targetTo) {
         targetNotFoundCycles = 0;
         target = targetTo;
+        closePulseArmed = true;
 
         if (target != null) {
 
@@ -416,13 +428,22 @@ public class BaseGamePlayerIndicator : GameObjectBehavior {
     }
 
     void AppearPop() {
-        if (appearPopScale <= 1f || gamePlayerIndicatorItem == null) {
-            return;
+        Pulse(appearPopScale);
+    }
+
+    /// <summary>
+    /// Pop the indicator's visual to `scale` times its size and ease it back (appearPopSeconds,
+    /// backEaseOut). A hidden indicator is skipped: there is nothing on screen to draw the eye.
+    /// Returns true when a pop started.
+    /// </summary>
+    public virtual bool Pulse(float scale) {
+        if (scale <= 1f || gamePlayerIndicatorItem == null || !visible) {
+            return false;
         }
 
         Transform t = gamePlayerIndicatorItem.transform;
 
-        t.localScale = typeBaseScale * appearPopScale;
+        t.localScale = typeBaseScale * scale;
 
         TweenMeta popMeta = TweenUtil.GetMetaDefault(
             TweenLib.internalEasing, t.gameObject,
@@ -430,6 +451,72 @@ public class BaseGamePlayerIndicator : GameObjectBehavior {
             TweenCoord.local, TweenEaseType.backEaseOut, TweenLoopType.once);
 
         TweenUtil.ScaleToObject(popMeta, typeBaseScale);
+        return true;
+    }
+
+    /// <summary>
+    /// `times` pops in a row, `gapSeconds` apart (a nudge a player can't miss). Replaces any run
+    /// still going on this indicator. Returns true when the first pop started.
+    /// </summary>
+    public virtual bool Pulse(float scale, int times, float gapSeconds) {
+        if (pulseRoutine != null) {
+            StopCoroutine(pulseRoutine);
+            pulseRoutine = null;
+        }
+
+        if (!Pulse(scale)) {
+            return false;
+        }
+
+        if (times > 1 && isActiveAndEnabled) {
+            pulseRoutine = StartCoroutine(PulseRepeat(scale, times - 1, gapSeconds));
+        }
+
+        return true;
+    }
+
+    IEnumerator PulseRepeat(float scale, int remaining, float gapSeconds) {
+        WaitForSeconds wait = new WaitForSeconds(Mathf.Max(gapSeconds, appearPopSeconds));
+
+        for (int i = 0; i < remaining; i++) {
+            yield return wait;
+            Pulse(scale);
+        }
+
+        pulseRoutine = null;
+    }
+
+    /// <summary>
+    /// Pure, for tests: one close-pulse tick. True when a pop should fire now. `armed` is the
+    /// latch in and out: spent by a pop, re-armed beyond closeDistance * rearm.
+    /// </summary>
+    public static bool ClosePulseStep(float distance, float closeDistance, float rearm, ref bool armed) {
+        if (closeDistance <= 0f || distance <= 0f) {
+            return false;
+        }
+
+        if (armed && distance <= closeDistance) {
+            armed = false;
+            return true;
+        }
+
+        if (!armed && distance > closeDistance * Mathf.Max(rearm, 1f)) {
+            armed = true;
+        }
+
+        return false;
+    }
+
+    void CheckClosePulse(bool justShown) {
+        if (!ClosePulseStep(currentDistance, closePulseDistance, closePulseRearm, ref closePulseArmed)) {
+            return;
+        }
+
+        // Just appeared inside the range: the appear pop is already running, so this one is
+        // spent silently rather than stacked on it.
+        if (!justShown) {
+            Pulse(closePulseScale);
+        }
     }
 
     public virtual void HideIndicator() {
@@ -845,7 +932,10 @@ public class BaseGamePlayerIndicator : GameObjectBehavior {
 
                             if (target.gameObject.activeInHierarchy) {
 
+                                bool wasVisible = visible;
+
                                 ShowIndicator();
+                                CheckClosePulse(!wasVisible);
                             }
                             else {
 
