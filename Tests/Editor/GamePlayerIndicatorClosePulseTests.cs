@@ -58,5 +58,28 @@ namespace Game.Actor.Tests {
             Assert.IsFalse(BaseGamePlayerIndicator.ClosePulseStep(20.5f, 20f, .5f, ref armed));
             Assert.IsTrue(armed);
         }
+
+        // ViewportGap: how far a projected target rect lies off screen (iter 62 closePulseScreenGap).
+
+        [Test]
+        public void GapZeroWhenOnOrTouchingScreen() {
+            Assert.AreEqual(0f, BaseGamePlayerIndicator.ViewportGap(new UnityEngine.Vector2(.2f, .2f), new UnityEngine.Vector2(.4f, .4f)));
+            Assert.AreEqual(0f, BaseGamePlayerIndicator.ViewportGap(new UnityEngine.Vector2(.9f, .3f), new UnityEngine.Vector2(1.5f, .6f)));
+            Assert.AreEqual(0f, BaseGamePlayerIndicator.ViewportGap(new UnityEngine.Vector2(1f, .3f), new UnityEngine.Vector2(1.2f, .6f)));
+        }
+
+        [Test]
+        public void GapMeasuresTheNearestSide() {
+            Assert.AreEqual(.25f, BaseGamePlayerIndicator.ViewportGap(new UnityEngine.Vector2(1.25f, .4f), new UnityEngine.Vector2(1.5f, .6f)), 1e-5f);
+            Assert.AreEqual(.1f, BaseGamePlayerIndicator.ViewportGap(new UnityEngine.Vector2(-.5f, .4f), new UnityEngine.Vector2(-.1f, .6f)), 1e-5f);
+            Assert.AreEqual(.3f, BaseGamePlayerIndicator.ViewportGap(new UnityEngine.Vector2(.4f, 1.3f), new UnityEngine.Vector2(.6f, 1.9f)), 1e-5f);
+            Assert.AreEqual(.2f, BaseGamePlayerIndicator.ViewportGap(new UnityEngine.Vector2(.4f, -.9f), new UnityEngine.Vector2(.6f, -.2f)), 1e-5f);
+        }
+
+        [Test]
+        public void GapOffACornerIsTheLargerAxis() {
+            // Off the top-right corner: the rect is only on screen once BOTH axes overlap.
+            Assert.AreEqual(.4f, BaseGamePlayerIndicator.ViewportGap(new UnityEngine.Vector2(1.1f, 1.4f), new UnityEngine.Vector2(1.3f, 1.6f)), 1e-5f);
+        }
     }
 }

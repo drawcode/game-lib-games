@@ -88,8 +88,35 @@ public class BaseGamePlayerIndicator : GameObjectBehavior {
     public static float closePulseScale = 1.6f;
     public static float closePulseRearm = 1.3f;
 
+    //   targetOnScreenByCamera true = a TARGET indicator (zones) asks "is it on screen" with the
+    //                  camera's frustum, as the item branch already does. False (the old test) asks
+    //                  Renderer.isVisible alone, which is true when ANY camera or pass draws the
+    //                  renderer, including a directional light's shadow pass: a large zone mesh
+    //                  that casts shadows reads as on screen whenever it is inside the shadow
+    //                  distance, so its indicator hid while the zone was still off screen (Bots
+    //                  gameplay iter 62: a 56-unit build platform 77 units away, view reaching 28-41).
+    public static bool targetOnScreenByCamera = false;
+
+    //   closePulseScreenGap >0 = a TARGET indicator's close pulse measures how far the target is
+    //                  OFF SCREEN instead of its centre's distance: the gap between the target's
+    //                  renderer bounds, projected through the camera, and the screen edge, in
+    //                  viewport units (1 = a screen width or height). Pops when the gap closes to
+    //                  this value; closePulseRearm still applies. A centre distance cannot serve
+    //                  small and large targets at once: a 56-unit zone is already on screen when
+    //                  its centre is ~65 units away, so closePulseDistance 45 never fired for it
+    //                  (Bots gameplay iter 62). 0 = off (closePulseDistance is used).
+    public static float closePulseScreenGap = 0f;
+
     Vector3 typeBaseScale = Vector3.one;
     bool closePulseArmed = true;
+
+    // The target's renderer bounds, cached per target relative to its position (a moving actor
+    // carries its bounds along), for closePulseScreenGap.
+    Transform gapBoundsFor;
+    bool gapBoundsValid;
+    Vector3 gapBoundsOffset;
+    Vector3 gapBoundsSize;
+    static readonly List<Renderer> gapRenderersShared = new List<Renderer>(16);
     Coroutine pulseRoutine;
 
     public virtual void Start() {
@@ -388,6 +415,7 @@ public class BaseGamePlayerIndicator : GameObjectBehavior {
         targetNotFoundCycles = 0;
         target = targetTo;
         closePulseArmed = true;
+        gapBoundsFor = null;
 
         if (target != null) {
 
@@ -507,8 +535,105 @@ public class BaseGamePlayerIndicator : GameObjectBehavior {
         return false;
     }
 
+    /// <summary>
+    /// Pure, for tests: how far a viewport-space rect lies outside the screen (0..1 square), in
+    /// viewport units along the nearest axis. 0 = touching or overlapping the screen.
+    /// </summary>
+    public static float ViewportGap(Vector2 min, Vector2 max) {
+        float gap = Mathf.Max(min.x - 1f, -max.x);
+        gap = Mathf.Max(gap, Mathf.Max(min.y - 1f, -max.y));
+        return Mathf.Max(gap, 0f);
+    }
+
+    // The gap between the target's bounds and the screen edge; false when it cannot be measured.
+    bool TryTargetScreenGap(out float gap) {
+        gap = 0f;
+
+        Camera cam = Camera.main;
+
+        if (cam == null || target == null) {
+            return false;
+        }
+
+        if (gapBoundsFor != target) {
+            gapBoundsFor = target;
+            gapBoundsValid = false;
+
+            target.gameObject.GetComponentsInChildren<Renderer>(gapRenderersShared);
+
+            Bounds all = new Bounds();
+
+            for (int i = 0; i < gapRenderersShared.Count; i++) {
+                Renderer r = gapRenderersShared[i];
+
+                if (r == null || !r.enabled) {
+                    continue;
+                }
+
+                if (!gapBoundsValid) {
+                    all = r.bounds;
+                    gapBoundsValid = true;
+                }
+                else {
+                    all.Encapsulate(r.bounds);
+                }
+            }
+
+            gapRenderersShared.Clear();
+
+            if (!gapBoundsValid) {
+                // Nothing to measure yet (renderers still off): try again on the next tick.
+                gapBoundsFor = null;
+                return false;
+            }
+
+            gapBoundsOffset = all.center - target.position;
+            gapBoundsSize = all.size;
+        }
+
+        Vector3 c = target.position + gapBoundsOffset;
+        Vector3 e = gapBoundsSize * .5f;
+        Vector2 min = new Vector2(float.MaxValue, float.MaxValue);
+        Vector2 max = new Vector2(float.MinValue, float.MinValue);
+        bool front = false;
+
+        for (int i = 0; i < 8; i++) {
+            Vector3 corner = new Vector3(
+                c.x + ((i & 1) == 0 ? -e.x : e.x),
+                c.y + ((i & 2) == 0 ? -e.y : e.y),
+                c.z + ((i & 4) == 0 ? -e.z : e.z));
+
+            Vector3 vp = cam.WorldToViewportPoint(corner);
+
+            if (vp.z <= 0f) {
+                continue;
+            }
+
+            front = true;
+            min = Vector2.Min(min, vp);
+            max = Vector2.Max(max, vp);
+        }
+
+        if (!front) {
+            return false;
+        }
+
+        gap = ViewportGap(min, max);
+        return true;
+    }
+
     void CheckClosePulse(bool justShown) {
-        if (!ClosePulseStep(currentDistance, closePulseDistance, closePulseRearm, ref closePulseArmed)) {
+        float measure = currentDistance;
+        float range = closePulseDistance;
+
+        if (closePulseScreenGap > 0f) {
+            if (!TryTargetScreenGap(out measure)) {
+                return;
+            }
+            range = closePulseScreenGap;
+        }
+
+        if (!ClosePulseStep(measure, range, closePulseRearm, ref closePulseArmed)) {
             return;
         }
 
@@ -921,7 +1046,11 @@ public class BaseGamePlayerIndicator : GameObjectBehavior {
                             target.position,
                             GameController.CurrentGamePlayerController.transform.position);
 
-                        if (target.gameObject.IsRenderersVisibleByCamera()
+                        bool targetOnScreen = targetOnScreenByCamera
+                            ? target.gameObject.IsRenderersVisibleByCamera(Camera.main)
+                            : target.gameObject.IsRenderersVisibleByCamera();
+
+                        if (targetOnScreen
                             || currentDistance < currentRangeMin) {
 
                             HideIndicator();
