@@ -42,6 +42,8 @@ public class GameCameraIsoRig : MonoBehaviour {
     public FrameTuning tuning { get { return frame; } }
     public FrameMemory memory { get { return mem; } }
     public int snaps { get; private set; }    // frames that snapped, for tests and the probe
+    public float followFactor { get { return followZoomFactor; } }   // density zoom factor in follow, for tests and the probe
+    public float followDensity { get; private set; }
 
     private Camera cam;
     private GameIsoCameraSmoothFollow follower;
@@ -71,6 +73,13 @@ public class GameCameraIsoRig : MonoBehaviour {
     private readonly Vec3[] points = new Vec3[pointCapacity];
     private readonly Vec3[] trackPoints = new Vec3[pointCapacity - 5];
     private readonly RaycastHit[] hits = new RaycastHit[hitCapacity];
+
+    // Follow: the rig is the one writer of the follow size (followBase * the density zoom factor).
+    private GameVehicleArcade followArcade;
+    private float followBase;
+    private GameFollowZoomTuning followZoom = GameFollowZoomTuning.Defaults();
+    private float followZoomFactor = 1f;
+    private bool followZoomStarted;
 
     // Adds the rig to the camera, or finds the one it has.
     public static GameCameraIsoRig Ensure(Camera cam) {
@@ -123,9 +132,44 @@ public class GameCameraIsoRig : MonoBehaviour {
     public void Apply(string mode, GameVehicleArcade arcade) {
         Apply(mode, arcade != null && arcade.config != null ? arcade.config.camera : FrameTuning.Defaults(), arcade);
 
+        followArcade = null;
+
         if (!isIso && arcade != null && arcade.config != null && arcade.config.cameraFollowSize > 0f) {
             ApplyFollowSize(arcade.config.cameraFollowSize);
+            followArcade = arcade;
+            followBase = arcade.config.cameraFollowSize;
+            followZoom = arcade.config.cameraFollowZoom;
+            followZoomFactor = 1f;
+            followZoomStarted = false;
         }
+    }
+
+    // One frame of the follow density zoom (GameFollowZoom): the crowd around the player from the race, nobody when
+    // the followed bike is not the race's player.
+    public void TickFollow(float dt) {
+
+        float density = 0f;
+
+        if (followArcade != null && GameRace.active && GameRace.Arcade(GameRace.playerIndex) == followArcade) {
+            density = GameRace.RivalDensity(GameRace.playerIndex, followZoom.inner, followZoom.outer);
+        }
+
+        TickFollow(dt, density);
+    }
+
+    // The same with the density given, for tests. The first frame after Apply starts at the target (no zoom-in on a
+    // fresh round); after that the factor eases.
+    public void TickFollow(float dt, float density) {
+
+        if (isIso || followArcade == null || followBase <= 0f || followZoom.enabled == 0) {
+            return;
+        }
+
+        followDensity = density;
+        float target = GameFollowZoom.Target(density, in followZoom);
+        followZoomFactor = followZoomStarted ? GameFollowZoom.Step(followZoomFactor, target, in followZoom, dt) : target;
+        followZoomStarted = true;
+        ApplyFollowSize(followBase * followZoomFactor);
     }
 
     // The follow camera's resting framing: data.camera.followSize is the ortho size of CameraMain and its ground children
@@ -280,6 +324,7 @@ public class GameCameraIsoRig : MonoBehaviour {
 
     void LateUpdate() {
         Tick(Time.deltaTime, GameRace.playerRespawns);
+        TickFollow(Time.deltaTime);
     }
 
     // One frame of the rig. Public so a test can drive it without a running race.

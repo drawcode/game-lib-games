@@ -75,6 +75,67 @@ namespace Game.Race.Tests {
             Assert.IsFalse(rig.isIso);
         }
 
+        // Follow density zoom (owner, build 7: closer when fewer riders are around).
+        [Test]
+        public void FollowZoomWeightIsSmoothBetweenTheRadii() {
+            Assert.AreEqual(1f, GameFollowZoom.Weight(0f, 8f, 20f), 1e-6f);
+            Assert.AreEqual(1f, GameFollowZoom.Weight(8f, 8f, 20f), 1e-6f);
+            Assert.AreEqual(0f, GameFollowZoom.Weight(20f, 8f, 20f), 1e-6f);
+            Assert.AreEqual(0f, GameFollowZoom.Weight(50f, 8f, 20f), 1e-6f);
+            Assert.AreEqual(0.5f, GameFollowZoom.Weight(14f, 8f, 20f), 1e-5f);
+            float last = 1f;
+            for (float d = 8f; d <= 20f; d += 0.25f) {
+                float w = GameFollowZoom.Weight(d, 8f, 20f);
+                Assert.LessOrEqual(w, last + 1e-6f);
+                Assert.Less(last - w, 0.05f, "no step at " + d);
+                last = w;
+            }
+        }
+
+        [Test]
+        public void FollowZoomTargetAndFrameRateIndependentStep() {
+            GameFollowZoomTuning off = GameFollowZoomTuning.Defaults();
+            Assert.AreEqual(1f, GameFollowZoom.Target(0f, in off), 1e-6f);
+            GameFollowZoomTuning t = GameFollowZoomTuning.Defaults();
+            t.enabled = 1;
+            Assert.AreEqual(t.closeMul, GameFollowZoom.Target(0f, in t), 1e-6f);
+            Assert.AreEqual(1f, GameFollowZoom.Target(t.full, in t), 1e-6f);
+            Assert.AreEqual(1f, GameFollowZoom.Target(t.full * 3f, in t), 1e-6f);
+            float a = 1f;
+            for (int i = 0; i < 60; i++) {
+                a = GameFollowZoom.Step(a, t.closeMul, in t, 1f / 60f);
+            }
+            float b = GameFollowZoom.Step(1f, t.closeMul, in t, 1f);
+            Assert.AreEqual(b, a, 1e-4f);
+        }
+
+        [Test]
+        public void FollowZoomPullsInAloneAndOutInThePack() {
+            arcade.Init(GameVehicleArcadeData.Parse(JsonMapper.ToObject("{\"code\":\"t\",\"data\":{\"tuning\":{},\"camera\":{\"mode\":\"follow\",\"followSize\":11," +
+                "\"followZoom\":{\"closeMul\":0.9,\"inTau\":1.5,\"outTau\":0.5}}}}")));
+            Assert.AreEqual(1, arcade.config.cameraFollowZoom.enabled);
+            rig.Apply(GameCameraModes.follow, arcade);
+            Assert.AreEqual(11f, cam.orthographicSize, 1e-5f);
+            rig.TickFollow(1f / 60f, 0f);
+            Assert.AreEqual(9.9f, cam.orthographicSize, 1e-4f, "alone: first frame starts at the target");
+            for (int i = 0; i < 180; i++) {
+                rig.TickFollow(1f / 60f, 2f);
+            }
+            Assert.Greater(cam.orthographicSize, 10.95f, "pack: back out toward followSize in 3 s");
+            Assert.LessOrEqual(cam.orthographicSize, 11f + 1e-4f);
+            rig.TickFollow(1f / 60f, 0f);
+            Assert.Greater(cam.orthographicSize, 10.9f, "one frame alone does not pump");
+        }
+
+        [Test]
+        public void NoFollowZoomBlockKeepsFollowSize() {
+            arcade.Init(GameVehicleArcadeData.Parse(JsonMapper.ToObject("{\"code\":\"t\",\"data\":{\"tuning\":{},\"camera\":{\"mode\":\"follow\",\"followSize\":11}}}")));
+            Assert.AreEqual(0, arcade.config.cameraFollowZoom.enabled);
+            rig.Apply(GameCameraModes.follow, arcade);
+            rig.TickFollow(1f / 60f, 0f);
+            Assert.AreEqual(11f, cam.orthographicSize, 1e-5f);
+        }
+
         [Test]
         public void NoFollowSizeKeepsTheSceneSize() {
             arcade.Init(GameVehicleArcadeData.Parse(JsonMapper.ToObject("{\"code\":\"t\",\"data\":{\"tuning\":{},\"camera\":{\"mode\":\"follow\"}}}")));

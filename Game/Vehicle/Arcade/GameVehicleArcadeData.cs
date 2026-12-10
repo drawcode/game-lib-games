@@ -29,6 +29,7 @@ public class GameVehicleArcadeConfig {
     public FrameTuning camera = FrameTuning.Defaults();   // data.camera (D21): enabled 0 without the block
     public string cameraMode = GameCameraModes.follow;    // data.camera.mode: the default until the player picks
     public float cameraFollowSize;                        // data.camera.followSize: ortho size of the follow camera (0 = the scene's own)
+    public GameFollowZoomTuning cameraFollowZoom = GameFollowZoomTuning.Defaults();   // data.camera.followZoom: density zoom of the follow size (enabled 0 without the block)
 }
 
 // game-vehicle-data rows, read raw with LitJson: the typed GameVehicle loader keeps no `tuning` block. A row
@@ -154,6 +155,10 @@ public static class GameVehicleArcadeData {
             string mode = VehicleTuningJson.Str(data["camera"], "mode");
             c.cameraMode = mode == GameCameraModes.iso ? GameCameraModes.iso : GameCameraModes.follow;
             c.cameraFollowSize = VehicleTuningJson.Has(data["camera"], "followSize") ? Mathf.Max(0f, VehicleTuningJson.Number(data["camera"]["followSize"], 0f)) : 0f;
+
+            if (VehicleTuningJson.Has(data["camera"], "followZoom")) {
+                c.cameraFollowZoom = ParseFollowZoom(data["camera"]["followZoom"]);
+            }
         }
 
         return c;
@@ -199,6 +204,21 @@ public static class GameVehicleArcadeData {
         }
 
         return UpgradeCurve.From(values);
+    }
+
+    // data.camera.followZoom: { enabled, inner, outer, full, closeMul, inTau, outTau } (GameFollowZoom). The block
+    // enables it unless enabled is 0; a missing key keeps its default.
+    public static GameFollowZoomTuning ParseFollowZoom(JsonData z) {
+
+        GameFollowZoomTuning t = GameFollowZoomTuning.Defaults();
+        t.enabled = VehicleTuningJson.Num(z, "enabled", 1f) > 0.5f ? 1 : 0;
+        t.inner = Mathf.Max(0f, VehicleTuningJson.Num(z, "inner", t.inner));
+        t.outer = Mathf.Max(t.inner, VehicleTuningJson.Num(z, "outer", t.outer));
+        t.full = Mathf.Max(0f, VehicleTuningJson.Num(z, "full", t.full));
+        t.closeMul = Mathf.Clamp(VehicleTuningJson.Num(z, "closeMul", t.closeMul), 0.5f, 1.5f);
+        t.inTau = Mathf.Max(0f, VehicleTuningJson.Num(z, "inTau", t.inTau));
+        t.outTau = Mathf.Max(0f, VehicleTuningJson.Num(z, "outTau", t.outTau));
+        return t;
     }
 
     // data.camera (D21 plan section 4). A missing block is FrameTuning.Defaults() (enabled 0); a block without
