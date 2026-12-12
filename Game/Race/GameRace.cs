@@ -926,6 +926,30 @@ public static class GameRace {
         return true;
     }
 
+    // How crowded it is around racer `self`: the sum of GameFollowZoom.Weight over the other unfinished racers' ground
+    // distances, from the cached positions of the last step. 0 outside a race or for an unknown racer.
+    public static float RivalDensity(int self, float inner, float outer) {
+
+        if (!active || racers == null || prev == null || self < 0 || self >= racerCount) {
+            return 0f;
+        }
+
+        float density = 0f;
+
+        for (int j = 0; j < racerCount; j++) {
+
+            if (j == self || Finished(j)) {
+                continue;
+            }
+
+            float dx = prev[j].x - prev[self].x;
+            float dz = prev[j].z - prev[self].z;
+            density += GameFollowZoom.Weight(Mathf.Sqrt(dx * dx + dz * dz), inner, outer);
+        }
+
+        return density;
+    }
+
     // The nearest other unfinished racer, from the cached arrays of the last step.
     internal static void NearestRival(int self, out RaceRival rival) {
 
