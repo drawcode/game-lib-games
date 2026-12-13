@@ -3,7 +3,9 @@ using Agnostic.Racing;
 using Agnostic.Vehicle;
 
 // One AI rider's brain (Action Bikes R2 step 7): RaceAi.Steer once per fixed step, on GameVehicleArcade.driverOverride.
-// The sticks are in the camera-yaw-0 frame the core makes them in, so cameraYaw is zeroed.
+// The sticks are in the camera-yaw-0 frame the core makes them in, so cameraYaw is zeroed. The step Steer keys its noise
+// and reaction ring on is GameRace.raceStep (steps since GO), not the arcade's lifetime step it is passed: that one
+// carries the held pre-GO steps, which vary with the frame the countdown started on.
 public class GameRaceAiDriver : IGameVehicleArcadeDriver {
 
     public int index;                 // the racer's slot
@@ -31,9 +33,14 @@ public class GameRaceAiDriver : IGameVehicleArcadeDriver {
 
         RaceRival rival;
         GameRace.NearestRival(index, out rival);
-        sticks = RaceAi.Steer(GameRace.track, in arcade.state, in profile, ref memory, in rival, step, seed,
+        sticks = RaceAi.Steer(GameRace.track, in arcade.state, in profile, ref memory, in rival, RaceStepFor(step), seed,
             GameRace.rules.aiLateralAccel);
         cameraYaw = 0f;
+    }
+
+    // Steps since GO while a race runs; the passed step otherwise (a driver stepped outside the race flow, e.g. a test).
+    public static int RaceStepFor(int arcadeStep) {
+        return GameRace.raceStep >= 0 ? GameRace.raceStep : arcadeStep;
     }
 }
 #endif

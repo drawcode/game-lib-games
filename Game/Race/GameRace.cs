@@ -68,6 +68,11 @@ public static class GameRace {
     public static GameRaceResultsData lastResults { get; private set; }
     public static GameRaceHudState hud { get { return hudState; } }
     public static int racerCount { get; private set; }
+
+    // Fixed steps since GO: 0 on the GO step, +1 per running or finishing step after it (-1 before GO). The AI's noise
+    // and reaction ring key on this, not on the arcade's lifetime stepCount, whose value at GO depends on the frame the
+    // countdown was asked for on (held and settle steps), so the same seed rides the same race.
+    public static int raceStep { get; private set; } = -1;
     public static int playerIndex { get; private set; }
     public static GameObjectMountVehicle playerMount { get; private set; }
     public static string playerVehicleCode { get; private set; }
@@ -120,8 +125,10 @@ public static class GameRace {
     private static float[] dvB;
     private static int pairCount;
 
+    // Public so EditMode tests start from the state a fresh Play gets (Bikes enters Play without a domain reload, so a race
+    // stopped mid-run leaves its statics), as GameVehicleArcadeStepper.Reset.
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-    private static void ResetStatics() {
+    public static void ResetStatics() {
 
         enabled = false;
         autopilotPlayer = false;
@@ -355,6 +362,7 @@ public static class GameRace {
         lastResults = null;
         resultsMade = false;
         countdownWanted = false;
+        raceStep = -1;
         pairCount = 0;
         FillHud();
         GameVehicleArcadeStepper.onFixedStep = stepHandler;
@@ -493,6 +501,7 @@ public static class GameRace {
     private static void Clear() {
 
         GameRacerLook.Reset();
+        raceStep = -1;
         arcades = null;
         mounts = null;
         drivers = null;
@@ -571,9 +580,14 @@ public static class GameRace {
         int ev = session.Step();
 
         if ((ev & (int)RaceSessionEvents.go) != 0) {
+            raceStep = 0;
+
             for (int i = 0; i < racerCount; i++) {
                 arcades[i].hold = false;
             }
+        }
+        else if (raceStep >= 0 && (session.state == RaceSession.running || session.state == RaceSession.finishing)) {
+            raceStep++;
         }
 
         // The rules object is live (tests change it): the core copy follows the two distances.
