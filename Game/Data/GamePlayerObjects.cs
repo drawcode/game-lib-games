@@ -53,6 +53,25 @@ public class BaseGamePlayerRuntimeData {
         }
     }
 
+    // Seconds this round the player had a sidekick near (BaseGamePlayerController.
+    // UpdateSidekickNearXP). XP only: it stays out of totalScoreValue so score and high score
+    // are unchanged.
+    public double sidekickNearTime = 0;
+
+    public double sidekickNearXP {
+        get {
+            return Math.Floor(sidekickNearTime * BaseGamePlayerController.sidekickNearXPPerSecond);
+        }
+    }
+
+    // THIS ROUND's XP grant: the score total plus the sidekick-near bonus. Round end and the
+    // Results XP EARNED row both read this, so they stay in step.
+    public virtual float totalXPValue {
+        get {
+            return totalScoreValue + (float)sidekickNearXP;
+        }
+    }
+
     public double hitHealthRemaining {
         get {
             return hitCount > 0 ? ((hitLimit - hitCount) / hitLimit) : 1;
@@ -303,7 +322,21 @@ public class BaseGamePlayerControllerData {
     public GamePlayerItemsData itemsData = null;
 
     // mounts
-    public GamePlayerMountData mountData = null;
+    //
+    // Constructed here, not left null. ResetRuntime() creates one, but it has exactly ONE caller,
+    // so any controller that never went through it carried a null -- and all 14 sites that read
+    // this field dereference it unguarded.
+    //
+    // What that cost: HandleThirdPersonControllerAxis reads mountData.isMountedVehicle on every
+    // input-axis broadcast, so the PLAYER's own controller threw a NullReferenceException on every
+    // axis event of every frame. Measured live 2026-09-10 in a round: exception stringification was
+    // 87% of ALL gameplay allocation -- 36 MB per 300 frames, ~438 per frame -- and it is what feeds
+    // the 19-58 ms GC.Collect spikes. The mount feature itself was never reached; the throw happened
+    // on the line that asks whether a mount exists.
+    //
+    // GamePlayerMountData is a plain class with an empty constructor, so this costs one small
+    // allocation per controller at construction and nothing per frame.
+    public GamePlayerMountData mountData = new GamePlayerMountData();
 
     // rpg
 
@@ -496,6 +529,12 @@ public class BaseGamePlayerMountData {
     public void SetMountVehicleAxis(float h, float v) {
         if (mountVehicle != null) {
             mountVehicle.SetMountVehicleAxis(h, v);
+        }
+    }
+
+    public void SetMountVehicleSticks(Vector2 move, Vector2 aim, int buttons) {
+        if (mountVehicle != null) {
+            mountVehicle.SetMountVehicleSticks(move, aim, buttons);
         }
     }
 

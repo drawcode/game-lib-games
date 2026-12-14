@@ -1,4 +1,5 @@
 #define DEV
+using Input = Engine.InputCompat;
 using System;
 using System.IO;
 using System.Collections;
@@ -233,6 +234,17 @@ public class BaseGameGlobal : GameObjectBehavior {
     }
 
     public virtual void InitLocalization() {
+
+        // Additive hook for the new runtime: resolves saved/system language, builds the
+        // fallback-chain string cache, and applies it. Idempotent, so it is safe even if a
+        // subclass also calls this more than once during boot.
+        GameLocalizationService.Init();
+
+        // Additive: OS-font fallbacks for the UI Toolkit text path (Dimbo-SDF is Latin-1 only).
+        // Must run after GameLocalizationService.Init() -- it reads L10n.CurrentCode to seed the
+        // right CJK font order for whatever locale just resolved.
+        Engine.UI.UIToolkitFontFallbacks.Init();
+
         string appDisplayCode = Locos.GetString(LocoKeys.app_display_code);
         string appDisplayName = Locos.GetString(LocoKeys.app_display_name);
         appDisplayCode = Locos.GetString(LocoKeys.app_display_code);
@@ -309,8 +321,12 @@ public class BaseGameGlobal : GameObjectBehavior {
         currentVolumeEffects = GameProfiles.Current.GetAudioEffectsVolume();
         currentVolumeMusic = GameProfiles.Current.GetAudioMusicVolume();
 
+        // (music, effects) -- these were passed the other way round, so every non-editor boot
+        // started the game with the music volume set from the effects setting and vice versa.
+        // Editor-only guard is why it survived: it can only be seen on a device. Every other
+        // UpdateAudio call site in this file already passes them in signature order.
         if (!Application.isEditor) {
-            UpdateAudio(currentVolumeEffects, currentVolumeMusic);
+            UpdateAudio(currentVolumeMusic, currentVolumeEffects);
         }
 
 #if DEV
@@ -426,6 +442,12 @@ public class BaseGameGlobal : GameObjectBehavior {
         Application.Quit();
     }
 
+    // Android back / Escape. Legacy behaviour quits from anywhere; apps override to
+    // navigate (and set AdNetworks.backButtonQuits = false so it doesn't quit as well).
+    public virtual void HandleBackButton() {
+        QuitGame();
+    }
+
     int screenshotCount = 1;
 
     public virtual void Update() {
@@ -434,7 +456,7 @@ public class BaseGameGlobal : GameObjectBehavior {
 
 #if !UNITY_IPHONE
         if(Input.GetKeyDown(KeyCode.Escape)) {
-            QuitGame();
+            HandleBackButton();
             //if(AlertDialog.Instance.IsReady()) {
             //  AlertDialog.Instance.ShowAlertQuitDialog();
             //}

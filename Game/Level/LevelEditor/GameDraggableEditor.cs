@@ -1,3 +1,4 @@
+using Input = Engine.InputCompat;
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -51,6 +52,7 @@ public class GameDraggableEditorButtons {
     public static string buttonEditRestart = "ButtonGameEditRestart";
     public static string buttonEditReload = "ButtonGameEditReload";
     public static string buttonEditSave = "ButtonGameEditSave";
+    public static string buttonEditReset = "ButtonGameEditReset";
     public static string buttonGameLevelItemObject = "ButtonGameLevelItemObject";
     //ButtonGameLevelItemObject$" + asset.code
 
@@ -80,6 +82,39 @@ public class GameDraggableEditor : GameObjectBehavior {
 
     public Vector3 currentEditorPosition;
     public static bool editingEnabled = false;
+
+    // Something in the level was touched since it loaded: an item grabbed (move, rotate, delete and
+    // the asset sheet all start with a grab), an item created, or the level settings saved. PLAY
+    // saves only then, so opening the editor and pressing PLAY no longer freezes a generated level
+    // into a saved one. SAVE always saves. Cleared by every level item load (start, reload, reset).
+    // An edit also ends RESET's undo (resetUndoCode): the edit is newer than the backup.
+    public static bool levelEdited {
+        get {
+            return _levelEdited;
+        }
+        set {
+            _levelEdited = value;
+
+            if (value && resetUndoCode != null) {
+                resetUndoCode = null;
+                ApplyResetButton();
+            }
+        }
+    }
+
+    static bool _levelEdited = false;
+
+    // The level whose RESET can still be undone: set when RESET backed up a save, cleared by
+    // the undo, an edit or SAVE. While it is the current level, the RESET button reads UNDO.
+    public static string resetUndoCode = null;
+
+    public static bool resetUndoAvailable {
+        get {
+            return resetUndoCode != null && GameLevels.Current != null
+                && resetUndoCode == GameLevels.Current.code;
+        }
+    }
+
     public string dragTag = "drag";
     public GameDraggableCanvasType gameDraggableCanvasType = GameDraggableCanvasType.CANVAS_2D;
     public GameDraggableCanvasMode gameDraggableCanvasMode = GameDraggableCanvasMode.EDITING;
@@ -99,10 +134,67 @@ public class GameDraggableEditor : GameObjectBehavior {
     public static bool deferTap = false;
     public static bool dialogActive = false;
 
+    // ----------------------------------------------------------------------
+    // PER-GAME TUNING (additive; every default is OFF = the legacy behaviour)
+    //
+    // Static so a game sets them once at boot without touching the scene component or the
+    // shared prefab (Action Bikes: AppLevelEditorConfigs in its game layer). A game that sets
+    // none of them -- Action Bots -- runs exactly the old editor.
+
+    // CANVAS_3D: rotation gestures and keys turn the item around Y (yaw, a piece lying on the
+    // ground) instead of Z (roll, the 2D-canvas legacy).
+    public static bool rotateAroundY3D = false;
+
+    // Position snap in world units on the level plane (x/z on CANVAS_3D, x/y on CANVAS_2D),
+    // applied by drag and by create to the item's PIVOT (not its bounds centre). 0 = off.
+    public static float snapGridSize = 0f;
+
+    // Finer snap while Shift is held (small props next to big tiles). 0 = Shift does nothing.
+    public static float snapGridSizeFine = 0f;
+
+    // Per-item grid: the first code prefix (case-insensitive) that matches the item being
+    // dragged or created wins over snapGridSize (e.g. 1 m tiles in a 10 m kit). Shift still
+    // selects snapGridSizeFine when that is set.
+    public static Dictionary<string, float> snapGridSizeByCodePrefix = new Dictionary<string, float>();
+
+    // Yaw snap in degrees (rotateAroundY3D only). Gesture deltas accumulate and the item steps
+    // to the nearest multiple, so slow twists still get there. 0 = free rotation.
+    public static float snapYawDegrees = 0f;
+
+    // Finer yaw snap while Shift is held. 0 = Shift does nothing.
+    public static float snapYawDegreesFine = 0f;
+
+    // Keyboard yaw step while an item is selected: ']' turns right, '[' left (with Shift:
+    // snapYawDegreesFine when set). 0 = no keys.
+    public static float rotateKeyStepDegrees = 0f;
+
+    // Grab when ANY collider under the pointer belongs to a level item (the nearest such hit),
+    // not only when the first hit is tagged dragTag. Big pieces (track tiles) carry their own
+    // colliders, which stop the ray before it reaches any drag handle.
+    public static bool grabAnyLevelItemCollider = false;
+
+    // Level item codes (case-insensitive substring) grabAnyLevelItemCollider never picks, e.g.
+    // a ground terrain that lies under everything.
+    public static List<string> grabAnyLevelItemSkipCodes = new List<string>();
+
+    // CANVAS_3D drag on the grabbed item's own horizontal plane instead of Physics.Raycast. A
+    // raycast lands on whatever is under the pointer -- the item's own ramp, a taller neighbour --
+    // and the item jumps with it.
+    public static bool dragOnLevelPlane = false;
+
+    // Level-item codes starting with one of these load from the vehicle prefab folder
+    // (ContentPaths.appCacheVersionSharedPrefabVehicles) instead of levelassets, so a layout can park
+    // vehicles ("V": { "code": "vehicle-...", "type": "vehicle" }). Empty (the default) = every level
+    // item loads from levelassets, as before.
+    public static List<string> vehicleCodePrefixes = new List<string>();
+
 #if USE_UI_NGUI_2_7 || USE_UI_NGUI_3
     public UILabel labelButtonGameEdit;
 #else
-    public GameObject labelButtonGameEdit;
+    // B11.1: agnostic UIRef handle (was a bare GameObject, written through UIUtil's GameObject
+    // overload). Not serialized and unwired today; the toolkit HUD EDIT button (B11.2) owns its
+    // own label.
+    public Engine.UI.UIRef labelButtonGameEdit = Engine.UI.UIRef.none;
 #endif
 
     public void Awake() {
@@ -140,6 +232,8 @@ public class GameDraggableEditor : GameObjectBehavior {
             else {
                 UpdateHoldDrag();
             }
+
+            UpdateRotateKeys();
         }
 
         // if editing keep current position
@@ -273,6 +367,12 @@ public class GameDraggableEditor : GameObjectBehavior {
 
         Messenger<TapGesture>.RemoveListener(FingerGesturesMessages.OnDoubleTap,
             FingerGestures_OnDoubleTap);
+
+        // B11.1: the editor sheets' views can be built for panels that never woke up (the
+        // shipping scene keeps EditorContainer inactive), and Unity sends no OnDisable/OnDestroy
+        // to an object that was never awake -- so this, the one always-active editor object, is
+        // the teardown that releases them.
+        FreeEditorToolkitViews();
     }
 
     void OnEditStateHandler(GameDraggableEditEnum state) {
@@ -296,14 +396,21 @@ public class GameDraggableEditor : GameObjectBehavior {
             ShowUIPanelEditAssetButton();
             ShowUIPanelEditAsset();
         }
+        // B11 owner round 3: closing or saving a dialog brings the toolbar back (opening one hid
+        // it via HideAllEditDialogs / showUIPanelDialogItems). Items CLOSE and a USE pick already
+        // did (ShowUIPanelEditNow / ShowUIPanelEdit below).
         else if (buttonName == GameDraggableEditorButtons.buttonGameEditMetaSave) {
+            levelEdited = true;
             HideUIPanelDialogMeta();
+            RestoreUIPanelEditAfterDialog();
         }
         else if (buttonName == GameDraggableEditorButtons.buttonGameEditMetaClose) {
             HideUIPanelDialogMeta();
+            RestoreUIPanelEditAfterDialog();
         }
         else if (buttonName == GameDraggableEditorButtons.buttonGameEditItemsSave) {
             HideUIPanelDialogItems();
+            RestoreUIPanelEditAfterDialog();
         }
         else if (buttonName == GameDraggableEditorButtons.buttonGameEditItemsClose) {
             HideUIPanelDialogItems();
@@ -327,6 +434,15 @@ public class GameDraggableEditor : GameObjectBehavior {
         else if (buttonName == GameDraggableEditorButtons.buttonEditSave) {
             EditSave();
         }
+        else if (buttonName == GameDraggableEditorButtons.buttonEditReset) {
+
+            if (resetUndoAvailable) {
+                EditResetUndo();
+            }
+            else {
+                EditReset();
+            }
+        }
         else if (buttonName == GameDraggableEditorButtons.buttonEdit) {
             EditEnable();
         }
@@ -341,6 +457,9 @@ public class GameDraggableEditor : GameObjectBehavior {
 
 
 #if USE_GAME_LIB_GAMES_UI
+                // A toolkit row pick can come from a dark editor, whose sheet never set Instance.
+                ResolveEditorPanels();
+
                 if (UIPanelEditAsset.Instance.actionState != UIPanelEditAssetActionState.NONE) {
 
                     if (UIPanelEditAsset.Instance.actionState == UIPanelEditAssetActionState.SELECT_ITEM) {
@@ -496,19 +615,8 @@ public class GameDraggableEditor : GameObjectBehavior {
 
         HandleFingerGesturesOnTap(fingerPos);
 
-        LogUtil.Log("FingerGestures_OnDoubleTap:gesture.Taps:" + gesture.Taps);
-        LogUtil.Log("FingerGestures_OnDoubleTap:gesture.ElapsedTime:" + gesture.ElapsedTime);
-
-        //LogUtil.Log("FingerGestures_OnDoubleTap:gesture.Taps:" + );
-
-        if (gesture.ElapsedTime < .08) {
-
-            //if (GetCurrentDraggableObject() != null) {
-            //     DoubleTapObject(GetCurrentDraggableObject(), gesture.Position);
-            //}
-
-            HandleFingerGesturesOnDoubleTap(gesture.Position);
-        }
+        // Placing is the double tap's (EnsureDoubleTapRecognizer). This used to place on any tap
+        // pressed for under .08 s as well, which made a quick double tap place twice.
     }
 
     public void TapObject(GameObject go, Vector2 fingerPos, bool allowTap) {
@@ -673,8 +781,143 @@ public class GameDraggableEditor : GameObjectBehavior {
         GameObject go = GameDraggableEditor.GetCurrentSpriteObject();
 
         if (go != null) {
-            GameObjectHelper.RotateObjectZ(go, delta);
+
+            if (isYawRotation) {
+                RotateObjectYaw(go, delta);
+            }
+            else {
+                GameObjectHelper.RotateObjectZ(go, delta);
+            }
         }
+    }
+
+    // rotateAroundY3D on a 3D canvas.
+    public bool isYawRotation {
+        get {
+            return rotateAroundY3D && gameDraggableCanvasType == GameDraggableCanvasType.CANVAS_3D;
+        }
+    }
+
+    // The unsnapped yaw the gestures have asked for, kept per object: a twist arrives as many
+    // small deltas, and snapping each one on its own would round every one of them away.
+    GameObject yawObject;
+    float yawFree = 0f;
+
+    public void RotateObjectYaw(GameObject go, float delta) {
+
+        if (go == null) {
+            return;
+        }
+
+        if (GetSnapYawDegrees() <= 0f) {
+            go.transform.Rotate(0f, delta, 0f, Space.World);
+            return;
+        }
+
+        Vector3 euler = go.transform.eulerAngles;
+
+        // Restart from the item's real yaw when it changed under us (another item, a load, the
+        // asset sheet).
+        if (go != yawObject
+            || Mathf.Abs(Mathf.DeltaAngle(SnapYaw(yawFree), euler.y)) > 0.01f) {
+            yawObject = go;
+            yawFree = euler.y;
+        }
+
+        yawFree += delta;
+
+        go.transform.eulerAngles = euler.WithY(SnapYaw(yawFree));
+    }
+
+    public static float SnapYaw(float yaw) {
+
+        float snap = GetSnapYawDegrees();
+
+        if (snap <= 0f) {
+            return yaw;
+        }
+
+        return Mathf.Repeat(Mathf.Round(yaw / snap) * snap, 360f);
+    }
+
+    public static bool isSnapFineHeld {
+        get {
+            return Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+        }
+    }
+
+    public static float GetSnapYawDegrees() {
+
+        if (snapYawDegreesFine > 0f && isSnapFineHeld) {
+            return snapYawDegreesFine;
+        }
+
+        return snapYawDegrees;
+    }
+
+    // The grid for the item being dragged or created (assetCodeCreating is set by both).
+    public static float GetSnapGridSize() {
+
+        if (snapGridSizeFine > 0f && isSnapFineHeld) {
+            return snapGridSizeFine;
+        }
+
+        if (snapGridSizeByCodePrefix != null && snapGridSizeByCodePrefix.Count > 0
+            && isInst && !string.IsNullOrEmpty(Instance.assetCodeCreating)) {
+
+            string code = Instance.assetCodeCreating.ToLowerInvariant();
+
+            foreach (KeyValuePair<string, float> pair in snapGridSizeByCodePrefix) {
+                if (!string.IsNullOrEmpty(pair.Key) && code.StartsWith(pair.Key.ToLowerInvariant())) {
+                    return pair.Value;
+                }
+            }
+        }
+
+        return snapGridSize;
+    }
+
+    void UpdateRotateKeys() {
+
+        if (rotateKeyStepDegrees <= 0f || !isEditing) {
+            return;
+        }
+
+        float step = 0f;
+
+        float keyStep = snapYawDegreesFine > 0f && isSnapFineHeld ? snapYawDegreesFine : rotateKeyStepDegrees;
+
+        if (Input.GetKeyDown(KeyCode.RightBracket)) {
+            step = keyStep;
+        }
+        else if (Input.GetKeyDown(KeyCode.LeftBracket)) {
+            step = -keyStep;
+        }
+
+        if (step != 0f) {
+            RotateCurrentObject(step);
+        }
+    }
+
+    // Grid snap on the level plane (GetSnapGridSize; 0 = unchanged). The height axis is kept.
+    public static Vector3 SnapToGrid(Vector3 position) {
+
+        float grid = GetSnapGridSize();
+
+        if (grid <= 0f) {
+            return position;
+        }
+
+        position.x = Mathf.Round(position.x / grid) * grid;
+
+        if (GetCanvasType() == GameDraggableCanvasType.CANVAS_2D) {
+            position.y = Mathf.Round(position.y / grid) * grid;
+        }
+        else {
+            position.z = Mathf.Round(position.z / grid) * grid;
+        }
+
+        return position;
     }
 
     public void SpinCurrentObject(Vector2 fingerPos, Vector2 delta) {
@@ -821,7 +1064,9 @@ public class GameDraggableEditor : GameObjectBehavior {
 
     public void RotationMove(Vector2 fingerPos1, Vector2 fingerPos2, float rotationAngleDelta) {
         if (GameDraggableEditor.isEditing) {
-            RotateCurrentObject(rotationAngleDelta);
+            // A twist reports counter-clockwise on screen as positive; seen from above, that
+            // is a negative turn around Y. Roll (Z) keeps the legacy sign.
+            RotateCurrentObject(isYawRotation ? -rotationAngleDelta : rotationAngleDelta);
         }
     }
 
@@ -941,16 +1186,76 @@ public class GameDraggableEditor : GameObjectBehavior {
 
     public bool IsInputAllowed() {
         if (isEditing) {
+
+            // B11.1 POINTER GUARD: a gesture on a toolkit control (the editor's own sheets, the
+            // HUD) is the control's, not the level's. See IsPointerOverEditorUI.
+            if (isPointerPressOnUI() || IsPointerOverEditorUI(Input.mousePosition)) {
+                return false;
+            }
+
             return true;
         }
         return false;
     }
 
+    // ----------------------------------------------------------------------
+    // B11.1 POINTER GUARD
+    //
+    // The editor reads the world straight off Input (a Physics.Raycast from Camera.main in grab,
+    // FingerGestures for the rest). The legacy editor sheets were NGUI, whose own UICamera ate the
+    // touch; a UI Toolkit view is not in the physics scene at all, so without this every tap on
+    // a toolkit button or slider ALSO grabs/drags/creates whatever level item is behind it.
+    //
+    // Two questions, the BaseGameController finger-navigate split: BY POSITION (UIPlatform.
+    // IsPointerOverUI -- a pickable toolkit element under the point) for where a press STARTS,
+    // and BY POINTER (IsInputHeldByUI) for a control that has captured it. Backend-agnostic:
+    // NGUIBackend answers false to both, so an all-NGUI product -- and this one with the kill
+    // switch off -- takes exactly the old path.
+
+    public static bool IsPointerOverEditorUI(Vector2 screenPos) {
+        return Engine.UI.UIPlatform.IsInputHeldByUI(Engine.UI.UIPlatform.mouseInputId)
+            || Engine.UI.UIPlatform.IsPointerOverUI(screenPos);
+    }
+
+    // Latched for the whole press, decided on its first frame. A slider drag starts on the
+    // slider and wanders off its rect, and toolkit sliders do not report a held pointer (only
+    // sticks do), so a per-frame position test would hand the rest of that drag to Grab the
+    // moment the thumb left the track. One pick per press, not per frame.
+    bool pointerPressStartedOnUI = false;
+
+    public bool isPointerPressOnUI() {
+
+        if (Input.GetMouseButtonDown(0)) {
+            pointerPressStartedOnUI = IsPointerOverEditorUI(Input.mousePosition);
+        }
+        else if (!Input.GetMouseButton(0)) {
+            pointerPressStartedOnUI = false;
+        }
+
+        return pointerPressStartedOnUI;
+    }
+
     public void EditPlay() {
         HideAllUIEditPanels();
 
-        // Save to current level data...            
-        SaveCurrentLevel();
+        // Save to current level data -- only when something changed, or when the level already
+        // plays a save (re-saving it is harmless). See levelEdited.
+        if (levelEdited || GameLevelItemSources.currentSource == GameLevelItemSourceKeys.saved) {
+            SaveCurrentLevel();
+        }
+
+        // B11 owner round 3: the toolbar PLAY also leaves edit mode, exactly as the HUD PLAY
+        // (ButtonGameEdit -> EditEnable toggle) does -- label, editingEnabled, toolbar + dialogs.
+        if (GameDraggableEditor.isEditing) {
+            EditEnable();
+        }
+    }
+
+    // Only while still editing: a dialog closed by leaving edit mode must not bring it back.
+    void RestoreUIPanelEditAfterDialog() {
+        if (GameDraggableEditor.isEditing) {
+            ShowUIPanelEdit();
+        }
     }
 
     public void EditMeta() {
@@ -962,6 +1267,36 @@ public class GameDraggableEditor : GameObjectBehavior {
         ////HideAllAlertLayers();
         ShowUIPanelDialogItems();
     }
+
+    // A double tap places the picked item (owner, 2026-10-31: "placing items ... seems broken as
+    // they don't place"). The scene's FingerGestures broadcaster only carries a ONE-tap
+    // recognizer, so OnDoubleTap never fired and the only route left was OnTap's "quick press"
+    // test (ElapsedTime < .08), which a normal tap (~.1-.15 s) fails. This adds the two-tap
+    // recognizer once, on the broadcaster, which forwards its OnDoubleTap message.
+    public static float doubleTapMaxDelay = .4f;
+
+    static void EnsureDoubleTapRecognizer() {
+
+        Engine.Events.FingerGesturesBroadcaster broadcaster =
+            UnityEngine.Object.FindAnyObjectByType<Engine.Events.FingerGesturesBroadcaster>();
+
+        if (broadcaster == null) {
+            return;
+        }
+
+        foreach (TapRecognizer existing in broadcaster.GetComponents<TapRecognizer>()) {
+            if (existing.RequiredTaps == 2) {
+                return;
+            }
+        }
+
+        TapRecognizer doubleTap = broadcaster.gameObject.AddComponent<TapRecognizer>();
+        doubleTap.RequiredTaps = 2;
+        doubleTap.MaxDelayBetweenTaps = doubleTapMaxDelay;
+        doubleTap.EventMessageName = FingerGesturesDoubleTapMessage;
+    }
+
+    const string FingerGesturesDoubleTapMessage = "OnDoubleTap";
 
     public void EditEnable() {
         //HideHUD();
@@ -979,11 +1314,15 @@ public class GameDraggableEditor : GameObjectBehavior {
             ShowUIPanelEdit();
             GameDraggableEditor.editingEnabled = true;
 
+            EnsureDoubleTapRecognizer();
+
             LogUtil.Log("EditEnable:editingEnabled:", editingEnabled);
         }
         else if (!GameDraggableEditor.isEditing) {
 
             UIUtil.SetLabelValue(labelButtonGameEdit, "EDIT");
+
+            SpawnCharacterMarkers();
 
             GameDraggableEditor.editingEnabled = false;
             HideUIPanelEdit();
@@ -997,10 +1336,73 @@ public class GameDraggableEditor : GameObjectBehavior {
 
         // Save to current level data...            
         SaveCurrentLevel();
+
+        // the save replaces what RESET backed up as the thing to keep
+        resetUndoCode = null;
+        ApplyResetButton();
     }
 
     public void EditReload() {
         ReloadLevelItems();
+    }
+
+    // RESET: drop the player's save for this level (kept as .bak) and put back what the level plays
+    // without one -- its shipped layout, else a freshly generated grid. Stays in edit mode.
+    public void EditReset() {
+
+        string code = GameLevels.Current.code;
+
+        ResetAssetPanelRemoveDeselect();
+
+        bool backedUp = GameLevelItemSources.ClearSaved(code);
+
+        GameLevelItems.Current = new GameLevelItem();
+        GameLevelItems.Current.code = code;
+
+        GameController.Instance.loadLevelItems();
+
+        ReloadLevelItems();
+
+        // after the reload: the load clears levelEdited, which would end the undo
+        resetUndoCode = backedUp ? code : null;
+        ApplyResetButton();
+
+        LogUtil.Log("EditReset: " + code + " now plays " + GameLevelItemSources.currentSource
+            + " (" + GameLevelItems.Current.level_items.Count + " items, undo " + backedUp + ")");
+    }
+
+    // UNDO (the RESET button right after a RESET): the backed-up save becomes the level again.
+    public void EditResetUndo() {
+
+        string code = GameLevels.Current.code;
+
+        ResetAssetPanelRemoveDeselect();
+
+        resetUndoCode = null;
+
+        GameLevelItem restored = GameLevelItemSources.RestoreSaved(code);
+
+        if (restored != null) {
+
+            // loadLevelItems reads the saved layout from Current (see GameLevelItemSources)
+            GameLevelItems.Current = restored;
+
+            GameController.Instance.loadLevelItems();
+
+            ReloadLevelItems();
+        }
+
+        ApplyResetButton();
+
+        LogUtil.Log("EditResetUndo: " + code + " now plays " + GameLevelItemSources.currentSource
+            + " (" + GameLevelItems.Current.level_items.Count + " items)");
+    }
+
+    // RESET or UNDO on the toolbar, from resetUndoAvailable.
+    public static void ApplyResetButton() {
+        if (isInst) {
+            Instance.ToolkitApplyResetButton();
+        }
     }
 
     public void ResetAssetPanelRemoveDeselect() {
@@ -1025,11 +1427,18 @@ public class GameDraggableEditor : GameObjectBehavior {
 
     // Toggles drag with mouse click
     public void updateToggleDrag() {
+
+        // B11.1 pointer guard: a press on a toolkit control neither toggles the grab nor drags the
+        // toggled item under it.
+        bool pressOnUI = isPointerPressOnUI();
+
         if (Input.GetMouseButtonDown(0)) {
-            Grab();
+            if (!pressOnUI) {
+                Grab();
+            }
         }
         else {
-            if (grabbed) {
+            if (grabbed && !pressOnUI) {
                 Drag();
             }
         }
@@ -1045,6 +1454,13 @@ public class GameDraggableEditor : GameObjectBehavior {
 
     // Drags when user holds down button
     public void updateHoldDrag() {
+
+        // B11.1 pointer guard: the whole press belongs to the toolkit control it started on. The
+        // release branch below still runs (the latch clears once the button is up).
+        if (isPointerPressOnUI()) {
+            return;
+        }
+
         if (Input.GetMouseButton(0)) {
             if (grabbed) {
                 Drag();
@@ -1086,7 +1502,23 @@ public class GameDraggableEditor : GameObjectBehavior {
             Ray ray = Camera.main.ScreenPointToRay(Input.mousePosition);
             if (Physics.Raycast(ray, out hit)) {
                 grabbed = hit.transform;
-                if (grabbed.tag == dragTag) {
+
+                bool grabbable = grabbed.tag == dragTag;
+
+                // grabAnyLevelItemCollider: the first hit is a piece's own collider (or a
+                // neighbour's), not a drag handle -- take the nearest level item on the ray.
+                if (!grabbable && grabAnyLevelItemCollider) {
+
+                    Transform levelItemHit = FindLevelItemOnRay(ray);
+
+                    if (levelItemHit != null) {
+                        grabbed = levelItemHit;
+                        grabbable = true;
+                    }
+                }
+
+                if (grabbable) {
+                    levelEdited = true;
                     /*
                     if(grabbed.parent){
                         grabbed = grabbed.parent.transform;
@@ -1116,7 +1548,13 @@ public class GameDraggableEditor : GameObjectBehavior {
                     //grabLayerMask = grabbed.gameObject.layer;
                     //grabbed.gameObject.layer = LayerMask.NameToLayer("nodrag");
                     //now immediately do another raycast to calculate the offset
-                    if (Physics.Raycast(ray, out hit)) {
+                    Vector3 planePoint;
+
+                    if (isDragOnLevelPlane
+                        && RayToLevelPlane(ray, grabbed.position.y, out planePoint)) {
+                        grabOffset = grabbed.position - planePoint;
+                    }
+                    else if (Physics.Raycast(ray, out hit)) {
                         grabOffset = grabbed.position - hit.point;
                     }
                     else {
@@ -1147,6 +1585,18 @@ public class GameDraggableEditor : GameObjectBehavior {
         RaycastHit hit;
         Ray ray = Camera.main.ScreenPointToRay(Input.mousePosition);
 
+        if (grabbed != null && isDragOnLevelPlane) {
+
+            Vector3 planePoint;
+
+            if (RayToLevelPlane(ray, grabbed.position.y, out planePoint)) {
+                float grabbedInitialY = grabbed.position.y;
+                grabbed.position = SnapToGrid((planePoint + grabOffset).WithY(grabbedInitialY));
+            }
+
+            return;
+        }
+
         if (Physics.Raycast(ray, out hit)) {
 
             if (grabbed != null) {
@@ -1161,9 +1611,93 @@ public class GameDraggableEditor : GameObjectBehavior {
                     grabbed.position = hit.point + grabOffset;
                     grabbed.position = grabbed.position.WithY(grabbedInitialY);
                 }
+
+                if (GetSnapGridSize() > 0f) {
+                    grabbed.position = SnapToGrid(grabbed.position);
+                }
                 ///LogUtil.Log("pos:" + grabbed.position);
             }
         }
+    }
+
+    // dragOnLevelPlane on a 3D canvas.
+    public bool isDragOnLevelPlane {
+        get {
+            return dragOnLevelPlane && gameDraggableCanvasType == GameDraggableCanvasType.CANVAS_3D;
+        }
+    }
+
+    // Where the ray's LINE crosses the horizontal plane at `height` (the whole line, as in
+    // ScreenToLevelPoint: an orthographic camera's ray origins can sit below the plane).
+    public static bool RayToLevelPlane(Ray ray, float height, out Vector3 point) {
+
+        point = Vector3.zero;
+
+        if (Mathf.Abs(ray.direction.y) < 0.0001f) {
+            return false;
+        }
+
+        point = ray.origin + ray.direction * ((height - ray.origin.y) / ray.direction.y);
+        point.y = height;
+        return true;
+    }
+
+    // grabAnyLevelItemCollider: the nearest hit on the ray that belongs to a GameDraggableLevelItem
+    // (not one of grabAnyLevelItemSkipCodes), or null. Non-alloc: hold-drag calls Grab every frame
+    // while the button is down over nothing.
+    static readonly RaycastHit[] levelItemRayHits = new RaycastHit[32];
+
+    public Transform FindLevelItemOnRay(Ray ray) {
+
+        int count = Physics.RaycastNonAlloc(ray, levelItemRayHits, Mathf.Infinity);
+
+        Transform nearest = null;
+        float nearestDistance = float.MaxValue;
+
+        for (int i = 0; i < count; i++) {
+
+            RaycastHit rayHit = levelItemRayHits[i];
+
+            if (rayHit.collider == null || rayHit.distance >= nearestDistance) {
+                continue;
+            }
+
+            GameObject levelItemObject =
+                rayHit.collider.gameObject.FindTypeAboveObject<GameDraggableLevelItem>();
+
+            if (levelItemObject == null || IsGrabAnySkipped(levelItemObject)) {
+                continue;
+            }
+
+            nearest = levelItemObject.transform;
+            nearestDistance = rayHit.distance;
+        }
+
+        return nearest;
+    }
+
+    bool IsGrabAnySkipped(GameObject levelItemObject) {
+
+        if (grabAnyLevelItemSkipCodes == null || grabAnyLevelItemSkipCodes.Count == 0) {
+            return false;
+        }
+
+        GameDraggableLevelItem levelItem = levelItemObject.GetComponent<GameDraggableLevelItem>();
+
+        if (levelItem == null || levelItem.gameLevelItemAsset == null
+            || string.IsNullOrEmpty(levelItem.gameLevelItemAsset.code)) {
+            return false;
+        }
+
+        string code = levelItem.gameLevelItemAsset.code.ToLowerInvariant();
+
+        foreach (string skip in grabAnyLevelItemSkipCodes) {
+            if (!string.IsNullOrEmpty(skip) && code.Contains(skip.ToLowerInvariant())) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // ----------------------------------------------------------------------
@@ -1274,6 +1808,14 @@ public class GameDraggableEditor : GameObjectBehavior {
         EditEnable();
     }
 
+    // Called with each item the editor creates, before it is loaded; default off.
+    public static System.Action<GameLevelItemAsset> onLevelItemCreating;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    static void ResetLevelItemHooks() {
+        onLevelItemCreating = null;
+    }
+
     public static void EditModeCreateAsset(Vector2 fingerPos) {
         if (isInst) {
             Instance.editModeCreateAsset(fingerPos);
@@ -1285,19 +1827,92 @@ public class GameDraggableEditor : GameObjectBehavior {
         if (GameDraggableEditor.isEditing) {
             // add game draggable edit selected asset code if on
 
+            // B11.1 pointer guard. The choke point for BOTH double-tap creators: this class's
+            // DoubleTap (already behind IsInputAllowed) and Engine InputSystem.DoubleTap, which
+            // calls EditModeCreateAsset straight off the gesture with no UI test of its own.
+            if (IsPointerOverEditorUI(fingerPos)) {
+                return;
+            }
+
             //LogUtil.Log("EditModeCreateAsset:assetCodeCreating:" + assetCodeCreating);
 
             if (!string.IsNullOrEmpty(assetCodeCreating)) {
+
+                Vector3 levelPoint;
+
+                if (!ScreenToLevelPoint(fingerPos, out levelPoint)) {
+                    return;
+                }
+
+                // No-op unless snapGridSize is set.
+                levelPoint = SnapToGrid(levelPoint);
+
                 GameLevelItemAsset itemAsset = new GameLevelItemAsset();
                 itemAsset.code = assetCodeCreating;
+
+                // A character is placed as an ACTOR item (the same data a level uses to spawn one at
+                // round start): without the type it took the level-asset path, found no prefab and
+                // left an empty draggable. Explicit spawn = at this point; placed bots are enemies.
+                if (CanCreateCharacter(assetCodeCreating)) {
+                    itemAsset.type = BaseDataObjectKeys.character;
+                    itemAsset.data_type = GameSpawnType.explicitType;
+                    itemAsset.display_type = GameActorType.enemy;
+                }
                 GameLevelItemAssetStep gameLevelItemStep = new GameLevelItemAssetStep();
-                gameLevelItemStep.position_data.x = (Input.mousePosition.x - Screen.width) / 100;
-                gameLevelItemStep.position_data.y = (Input.mousePosition.y - Screen.height) / 100;
-                gameLevelItemStep.position_data.z = 0;
+                gameLevelItemStep.position_data.x = levelPoint.x;
+                gameLevelItemStep.position_data.y = levelPoint.y;
+                gameLevelItemStep.position_data.z = levelPoint.z;
                 itemAsset.steps.Add(gameLevelItemStep);
+
+                // A game fills per-item data for codes it knows (an AI node's order and width).
+                // Null by default: Action Bots places items exactly as before.
+                if (onLevelItemCreating != null) {
+                    onLevelItemCreating(itemAsset);
+                }
+
                 GameDraggableEditor.LoadLevelItem(itemAsset);
+                levelEdited = true;
             }
         }
+    }
+
+    // Where a tap lands in the level: the point under the finger on the level's ground plane (y 0 on
+    // a 3D canvas, z 0 on a 2D one), through Camera.main. position_data is a WORLD position
+    // (loadLevelItem places at step.position_data + local_position_data). The legacy create used
+    // (mouse - Screen.width) / 100, which ignored the camera and put every new item off to one side.
+    //
+    // A plane, not Physics.Raycast: from this camera the ray's first collider is often an item or a
+    // character far up the screen (measured: an asteroid at y 7). The intersection is taken on the
+    // whole line, not the forward ray only: the main camera is orthographic and its ray origins can
+    // sit past the ground for the lower part of the screen.
+    public static bool ScreenToLevelPoint(Vector2 screenPos, out Vector3 levelPoint) {
+
+        levelPoint = Vector3.zero;
+
+        if (!isInst || Camera.main == null) {
+            return false;
+        }
+
+        Ray ray = Camera.main.ScreenPointToRay(screenPos);
+
+        if (Instance.gameDraggableCanvasType == GameDraggableCanvasType.CANVAS_2D) {
+
+            if (Mathf.Abs(ray.direction.z) < 0.0001f) {
+                return false;
+            }
+
+            levelPoint = ray.origin + ray.direction * (-ray.origin.z / ray.direction.z);
+            levelPoint.z = 0f;
+            return true;
+        }
+
+        if (Mathf.Abs(ray.direction.y) < 0.0001f) {
+            return false;
+        }
+
+        levelPoint = ray.origin + ray.direction * (-ray.origin.y / ray.direction.y);
+        levelPoint.y = 0f;
+        return true;
     }
 
     // ----------------------------------------------------------------------
@@ -1313,6 +1928,14 @@ public class GameDraggableEditor : GameObjectBehavior {
         //string resourcePath = ContentPaths.appShipCachePathShared.Replace(Application.dataPath, "");      
         //resourcePath = PathUtil.Combine(resourcePath, spriteCode);
         string resourcePath = ContentPaths.appCacheVersionSharedPrefabLevelAssets + spriteCode;
+
+        for (int i = 0; i < vehicleCodePrefixes.Count; i++) {
+            if (spriteCode.StartsWith(vehicleCodePrefixes[i])) {
+                resourcePath = ContentPaths.appCacheVersionSharedPrefabVehicles + spriteCode;
+                break;
+            }
+        }
+
         return resourcePath;
     }
 
@@ -1504,6 +2127,8 @@ public class GameDraggableEditor : GameObjectBehavior {
 
     public void loadLevelItemsCo(GameLevelItem gameLevelItem) {
 
+        levelEdited = false;
+
         List<GameLevelItemAsset> gameLevelItemAssets = gameLevelItem.level_items;
 
         //LogUtil.Log("loadLevelItemsCo:gameLevelItemAssets.Count:" + gameLevelItemAssets.Count);
@@ -1596,7 +2221,11 @@ public class GameDraggableEditor : GameObjectBehavior {
                     return;
                 }
 
-                if (gameLevelItemAsset.type == BaseDataObjectKeys.character) {
+                // While EDITING a character is a draggable marker showing its model (so it can be
+                // moved, selected, deleted and saved like any item); leaving edit mode swaps each
+                // marker for the live actor (SpawnCharacterMarkers). Outside the editor it queues
+                // for round start as before.
+                if (gameLevelItemAsset.type == BaseDataObjectKeys.character && !GameDraggableEditor.isEditing) {
                     // Handle player
                     foreach (GameLevelItemAssetStep step in gameLevelItemAsset.steps) {
                         gameLevelItemAsset.position_data = step.position_data;// * .1f;
@@ -1643,6 +2272,8 @@ public class GameDraggableEditor : GameObjectBehavior {
                         dragLevelItem.gameLevelItemAsset = gameLevelItemAsset;
                         //dragLevelItem.gameLevelItemObject.transform.localScale = 
                         // dragLevelItem.gameLevelItemObject.transform.localScale * .1f;
+
+                        // A character's marker model loads through LoadSprite like any sprite.
                         dragLevelItem.LoadData();
 
                         goLevelItem.transform.parent = levelItemsContainerObject.transform;
@@ -1688,6 +2319,116 @@ public class GameDraggableEditor : GameObjectBehavior {
 
     // ----------------------------------------------------------------------
 
+    // CHARACTERS IN THE EDITOR (iter 40)
+    //
+    // Only a code with a GameCharacter row can become an actor (loadActorCo looks it up); a code that
+    // is only a model (character-bot-1/-2, character-zombie-1 in action-bots) cannot be placed.
+    public static bool CanCreateCharacter(string code) {
+        return !string.IsNullOrEmpty(code)
+            && GameCharacters.Instance != null
+            && GameCharacters.Instance.GetById(code) != null;
+    }
+
+    // The marker's visual: the character's model, unpooled (the marker is destroyed when it becomes
+    // an actor). No AI, no physics of its own — the draggable container carries those.
+    public static void LoadCharacterMarkerModel(GameDraggableLevelItem dragLevelItem) {
+
+        if (dragLevelItem == null || dragLevelItem.gameLevelItemObject == null
+            || dragLevelItem.gameLevelItemAsset == null) {
+            return;
+        }
+
+        dragLevelItem.RemoveGameLevelItems();
+
+        GameObject model = AppContentAssets.LoadAsset(
+            dragLevelItem.gameLevelItemAsset.code, Vector3.zero, Quaternion.identity, false);
+
+        if (model == null) {
+            return;
+        }
+
+        model.transform.parent = dragLevelItem.gameLevelItemObject.transform;
+        model.transform.localPosition = Vector3.zero;
+        model.transform.localRotation = Quaternion.identity;
+
+        // The actor wears the model under GamePlayerObject's model holder (x4 in action-bots); a
+        // marker at the model's own scale read as a speck next to the bot it becomes.
+        model.transform.localScale = CharacterModelScale();
+    }
+
+    static Vector3 characterModelScale = Vector3.zero;
+
+    // The model holder's scale inside the actor prefab (GamePlayerObject), read once.
+    static Vector3 CharacterModelScale() {
+
+        if (characterModelScale != Vector3.zero) {
+            return characterModelScale;
+        }
+
+        characterModelScale = Vector3.one;
+
+        GameObject prefab = PrefabsPool.PoolPrefab(
+            PathUtil.Combine(ContentPaths.appCacheVersionSharedPrefabCharacters, "GamePlayerObject"));
+
+        if (prefab != null) {
+
+            BaseGamePlayerController controller =
+                prefab.GetComponentInChildren<BaseGamePlayerController>(true);
+
+            if (controller != null && controller.gamePlayerModelHolderModel != null) {
+
+                Vector3 s = Vector3.one;
+                Transform root = controller.transform;
+
+                for (Transform p = controller.gamePlayerModelHolderModel.transform; p != null && p != root.parent; p = p.parent) {
+                    s = Vector3.Scale(s, p.localScale);
+                }
+
+                characterModelScale = s;
+            }
+        }
+
+        return characterModelScale;
+    }
+
+    // Leaving edit mode: every character marker becomes the live actor where it stands, and the
+    // marker goes. Its level data (saved by PLAY/SAVE) is untouched — the next level load spawns
+    // the actor from it again.
+    public void SpawnCharacterMarkers() {
+
+        if (levelItemsContainerObject == null) {
+            return;
+        }
+
+        List<GameDraggableLevelItem> markers = new List<GameDraggableLevelItem>();
+
+        foreach (Transform t in levelItemsContainerObject.transform) {
+
+            GameDraggableLevelItem item = t.GetComponent<GameDraggableLevelItem>();
+
+            if (item != null && item.gameLevelItemAsset != null
+                && item.gameLevelItemAsset.type == BaseDataObjectKeys.character) {
+                markers.Add(item);
+            }
+        }
+
+        for (int i = 0; i < markers.Count; i++) {
+
+            GameDraggableLevelItem marker = markers[i];
+            GameLevelItemAsset asset = marker.gameLevelItemAsset;
+
+            GameController.LoadActor(
+                asset.code,
+                asset.type,
+                string.IsNullOrEmpty(asset.data_type) ? GameSpawnType.explicitType : asset.data_type,
+                string.IsNullOrEmpty(asset.display_type) ? GameActorType.enemy : asset.display_type,
+                marker.transform.position,
+                marker.transform.rotation);
+
+            Destroy(marker.gameObject);
+        }
+    }
+
     public static void SaveCurrentLevel() {
         SaveCurrentLevel(levelItemsContainerObject);
     }
@@ -1728,6 +2469,11 @@ public class GameDraggableEditor : GameObjectBehavior {
                         // update
                         found = true;
 
+                        // The item's own data (an AI node's order and width) goes with it.
+                        if (itemAsset != gameLevelItemAsset && gameLevelItemAsset.data != null) {
+                            itemAsset.data = gameLevelItemAsset.data;
+                        }
+
                         foreach (GameLevelItemAssetStep step in itemAsset.steps) {
                             step.position_data.FromVector3(gameDraggableLevelItem.transform.position);
                             step.rotation_data.FromVector3(gameDraggableLevelItem.gameLevelItemObject.transform.rotation.eulerAngles);
@@ -1743,6 +2489,20 @@ public class GameDraggableEditor : GameObjectBehavior {
                     GameLevelItemAsset newAsset = new GameLevelItemAsset();
                     newAsset.code = gameLevelItemAsset.code;
                     newAsset.physics_type = gameLevelItemAsset.physics_type;
+
+                    // Same uuid as the draggable's asset, or the next save does not find it and adds
+                    // the item AGAIN (every save duplicated every newly placed item). The type
+                    // fields make a placed character spawn as an actor when the level loads.
+                    newAsset.uuid = gameLevelItemAsset.uuid;
+                    newAsset.type = gameLevelItemAsset.type;
+                    newAsset.data_type = gameLevelItemAsset.data_type;
+                    newAsset.display_type = gameLevelItemAsset.display_type;
+
+                    // Without this a newly placed item lost its data on the first save.
+                    if (gameLevelItemAsset.data != null) {
+                        newAsset.data = gameLevelItemAsset.data;
+                    }
+
                     foreach (GameLevelItemAssetStep step in gameLevelItemAsset.steps) {
                         step.position_data.FromVector3(gameDraggableLevelItem.transform.position);
                         step.rotation_data.FromVector3(gameDraggableLevelItem.gameLevelItemObject.transform.rotation.eulerAngles);
@@ -1754,6 +2514,9 @@ public class GameDraggableEditor : GameObjectBehavior {
                 }
             }
         }
+
+        // The grid's "empty" placeholders are never loaded; without them 1-1 saves 238 of 1158.
+        GameLevelItemSources.StripEmpty(GameLevelItems.Current);
 
         GameLevelItems.Instance.Save();
     }
@@ -1910,6 +2673,8 @@ public class GameDraggableEditor : GameObjectBehavior {
             //TweenPosition.Begin(gameEditToolsObject, 0f, Vector3.zero.WithY(0));
             TweenUtil.MoveToObject(gameEditToolsObject, Vector3.zero.WithY(0), 0f);
         }
+
+        ToolkitShowEditTools();
     }
 
     public static void ShowUIPanelEdit() {
@@ -1923,6 +2688,8 @@ public class GameDraggableEditor : GameObjectBehavior {
             //TweenPosition.Begin(gameEditToolsObject, .3f, Vector3.zero.WithY(0));
             TweenUtil.MoveToObject(gameEditToolsObject, Vector3.zero.WithY(0), .3f);
         }
+
+        ToolkitShowEditTools();
 
         //HideHUD();
     }
@@ -1940,6 +2707,8 @@ public class GameDraggableEditor : GameObjectBehavior {
             TweenUtil.MoveToObject(gameEditToolsObject, Vector3.zero.WithY(960), .3f);
         }
 
+        ToolkitHideEditTools();
+
         //ShowHUD();
     }
 
@@ -1952,6 +2721,8 @@ public class GameDraggableEditor : GameObjectBehavior {
     public void showUIPanelEditAsset() {
 
 #if USE_GAME_LIB_GAMES_UI
+        ResolveEditorPanels();
+
         UIPanelEditAsset.Instance.LoadData();
 #endif
 
@@ -1959,6 +2730,11 @@ public class GameDraggableEditor : GameObjectBehavior {
             //TweenPosition.Begin(gameEditAssetObject, .3f, Vector3.zero.WithY(0));
             TweenUtil.MoveToObject(gameEditAssetObject, Vector3.zero.WithY(0), .3f);
         }
+
+        ToolkitShowEditAsset();
+
+        editAssetSheetShown = true;
+
         HideUIPanelEditAssetButton();
     }
 
@@ -1986,6 +2762,10 @@ public class GameDraggableEditor : GameObjectBehavior {
             TweenUtil.MoveToObject(gameEditAssetObject, Vector3.zero.WithY(-960), .3f);
         }
 
+        ToolkitHideEditAsset();
+
+        editAssetSheetShown = false;
+
         //ShowHUD();
     }
 
@@ -2002,6 +2782,8 @@ public class GameDraggableEditor : GameObjectBehavior {
             TweenUtil.MoveToObject(gameEditAssetButtonObject, Vector3.zero.WithY(0), .3f);
         }
 
+        ToolkitShowEditAssetButton();
+
         //HideHUD();
     }
 
@@ -2017,6 +2799,8 @@ public class GameDraggableEditor : GameObjectBehavior {
             TweenUtil.MoveToObject(gameEditAssetButtonObject, Vector3.zero.WithY(960), .3f);
         }
 
+        ToolkitHideEditAssetButton();
+
         //ShowHUD();
     }
 
@@ -2026,12 +2810,42 @@ public class GameDraggableEditor : GameObjectBehavior {
         }
     }
 
+    // B11.2: the TOOLKIT HUD EDIT button's state, read (not pushed) by BaseGameHUD every frame its
+    // view is up, so a view that loads late or is rebuilt picks the state up without a replay.
+    //
+    // editButtonRequested follows ShowUIPanelEditButton/HideUIPanelEditButton -- the calls
+    // BaseGameController makes at prepare/start while allowedEditing. editAssetSheetShown follows
+    // the asset sheet: the scene wires gameEditAssetButtonObject to the legacy HUD ButtonGameEdit,
+    // so legacy hides EDIT while the sheet is open, and the toolkit button mirrors exactly that.
+    // It deliberately does NOT mirror the other HideUIPanelEditAssetButton callers (EditPlay,
+    // leaving edit mode, the round reset): through that wire the legacy EDIT button is parked
+    // off-screen from the first reset on and only returns on a grab, so mirroring it 1:1 would
+    // leave the toolkit button unreachable. Owner B11 O1: visible to everyone, on request.
+    public static bool editButtonRequested = false;
+    public static bool editAssetSheetShown = false;
+
+    // Iter 33 (owner: "the EDIT button should only appear if you create a level"): set by the
+    // level select's ButtonGameModePlayEdit, cleared by any other fresh level entry (mode PLAY, a
+    // mission row) in BaseUIController; REPLAY keeps it. The HUD shows EDIT only while it is set.
+    public static bool levelCreateRequested = false;
+
+    // Statics survive Play sessions with domain reload off.
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    static void ResetLevelCreateRequested() {
+        levelCreateRequested = false;
+    }
+
+    // B11.1: no toolkit call here. The EDIT button is the HUD's (BaseGameHUD + panel-hud view,
+    // B11.2): the toolkit HUD suppresses its legacy ButtonGameEdit and the view must carry a
+    // ButtonGameEdit of its own, shown while BaseGameController allows editing. Its click already
+    // reaches EditEnable by name.
     public void showUIPanelEditButton() {
         if (gameEditButtonObject != null) {
             //TweenPosition.Begin(gameEditButtonObject, .3f, Vector3.zero.WithY(0));
             TweenUtil.MoveToObject(gameEditButtonObject, Vector3.zero.WithY(0), .3f);
         }
 
+        editButtonRequested = true;
     }
 
     public static void HideUIPanelEditButton() {
@@ -2046,6 +2860,7 @@ public class GameDraggableEditor : GameObjectBehavior {
             TweenUtil.MoveToObject(gameEditButtonObject, Vector3.zero.WithY(960), .3f);
         }
 
+        editButtonRequested = false;
     }
 
     public static bool SetDialogState(bool active) {
@@ -2074,6 +2889,8 @@ public class GameDraggableEditor : GameObjectBehavior {
         GameDraggableEditor.HideAllEditDialogs();
 
 #if USE_GAME_LIB_GAMES_UI
+        ResolveEditorPanels();
+
         if (UIPanelDialogEditMeta.isInst) {
             UIPanelDialogEditMeta.Instance.LoadData();
         }
@@ -2085,6 +2902,8 @@ public class GameDraggableEditor : GameObjectBehavior {
             //TweenPosition.Begin(gameEditDialogMetaObject, .3f, Vector3.zero.WithX(0));
             TweenUtil.MoveToObject(gameEditDialogMetaObject, Vector3.zero.WithY(0), .3f);
         }
+
+        ToolkitShowDialogMeta();
     }
 
     public static void HideUIPanelDialogMeta() {
@@ -2098,6 +2917,9 @@ public class GameDraggableEditor : GameObjectBehavior {
             //TweenPosition.Begin(gameEditDialogMetaObject, 0f, Vector3.zero.WithX(3000));
             TweenUtil.MoveToObject(gameEditDialogMetaObject, Vector3.zero.WithY(3000), 0f);
         }
+
+        ToolkitHideDialogMeta();
+
         SetDialogState(false);
     }
 
@@ -2114,6 +2936,8 @@ public class GameDraggableEditor : GameObjectBehavior {
         GameDraggableEditor.editingEnabled = !dialogActive;
 
 #if USE_GAME_LIB_GAMES_UI
+        ResolveEditorPanels();
+
         if (UIPanelEditAsset.Instance.actionState == UIPanelEditAssetActionState.NONE) {
             HideAllEditDialogs();
         }
@@ -2123,7 +2947,11 @@ public class GameDraggableEditor : GameObjectBehavior {
             if (UIPanelEditAsset.Instance.actionState == UIPanelEditAssetActionState.SELECT_ITEM) {
                 UIPanelDialogEditItems.Instance.filterType = UIPanelDialogEditItemsFilter.levelAssets;
             }
-            else if (UIPanelEditAsset.Instance.actionState == UIPanelEditAssetActionState.SELECT_ITEM) {
+            // B11.1 (defect 1): this branch tested SELECT_ITEM a second time, so it could never run
+            // and the destroy-effect picker listed level assets. With it fixed the effect filter is
+            // live, and UIPanelDialogEditItemsFilter.Matches lets it select the catalog's actual
+            // "effects" key (defect 2).
+            else if (UIPanelEditAsset.Instance.actionState == UIPanelEditAssetActionState.SELECT_EFFECT) {
                 UIPanelDialogEditItems.Instance.filterType = UIPanelDialogEditItemsFilter.levelEffect;
             }
             else {
@@ -2138,6 +2966,8 @@ public class GameDraggableEditor : GameObjectBehavior {
             //TweenPosition.Begin(gameEditDialogItemsObject, .3f, Vector3.zero.WithX(0));
             TweenUtil.MoveToObject(gameEditDialogItemsObject, Vector3.zero.WithY(0), .3f);
         }
+
+        ToolkitShowDialogItems();
 
         HideUIPanelEdit();
     }
@@ -2154,7 +2984,209 @@ public class GameDraggableEditor : GameObjectBehavior {
             TweenUtil.MoveToObject(gameEditDialogItemsObject, Vector3.zero.WithY(3000), 0f);
         }
 
+        ToolkitHideDialogItems();
+
         SetDialogState(false);
+    }
+
+    // ----------------------------------------------------------------------
+    // UI TOOLKIT (B11.1)
+    //
+    // Every show*/hide* above keeps its legacy position tween untouched and then drives the
+    // matching sheet's toolkit view. The sheets are games-ui types, hence USE_GAME_LIB_GAMES_UI
+    // (the same gate as the existing UIPanelEditAsset / UIPanelDialogEdit* calls here).
+    //
+    // A panel's ShowEditorView only REQUESTS its view: with the kill switch off, or no view for
+    // the key in this product, nothing loads and nothing changes -- the legacy sheet is the sheet.
+    //
+    // ResolveEditorPanels exists because in the shipping scene the sheets never wake up
+    // (GameSceneDynamic keeps EditorContainer inactive), so their Awake never set Instance and
+    // the existing `UIPanelEditAsset.Instance.actionState` reads would throw the moment a toolkit
+    // button reached them. It finds them under this object (inactive included) and fills the
+    // empty Instance slots -- ONLY with the toolkit path on, so a kill-switched or all-NGUI
+    // session sees exactly the old (unset) statics. A product whose sheets do wake up already has
+    // them set, and this changes nothing.
+
+#if USE_GAME_LIB_GAMES_UI
+    UIPanelEditTools editorPanelTools;
+    UIPanelEditAsset editorPanelAsset;
+    UIPanelDialogEditMeta editorPanelMeta;
+    UIPanelDialogEditItems editorPanelItems;
+#endif
+
+    public void ResolveEditorPanels() {
+
+#if USE_GAME_LIB_GAMES_UI
+        if (!Engine.UI.UIPlatform.toolkitViewsEnabled) {
+            return;
+        }
+
+        if (editorPanelTools == null) {
+            editorPanelTools = UIPanelEditTools.Instance != null
+                ? UIPanelEditTools.Instance : GetComponentInChildren<UIPanelEditTools>(true);
+        }
+
+        if (editorPanelAsset == null) {
+            editorPanelAsset = UIPanelEditAsset.Instance != null
+                ? UIPanelEditAsset.Instance : GetComponentInChildren<UIPanelEditAsset>(true);
+        }
+
+        if (editorPanelMeta == null) {
+            editorPanelMeta = UIPanelDialogEditMeta.Instance != null
+                ? UIPanelDialogEditMeta.Instance : GetComponentInChildren<UIPanelDialogEditMeta>(true);
+        }
+
+        if (editorPanelItems == null) {
+            editorPanelItems = UIPanelDialogEditItems.Instance != null
+                ? UIPanelDialogEditItems.Instance : GetComponentInChildren<UIPanelDialogEditItems>(true);
+        }
+
+        if (UIPanelEditTools.Instance == null && editorPanelTools != null) {
+            UIPanelEditTools.Instance = editorPanelTools;
+        }
+
+        if (UIPanelEditAsset.Instance == null && editorPanelAsset != null) {
+            UIPanelEditAsset.Instance = editorPanelAsset;
+        }
+
+        if (UIPanelDialogEditMeta.Instance == null && editorPanelMeta != null) {
+            UIPanelDialogEditMeta.Instance = editorPanelMeta;
+        }
+
+        if (UIPanelDialogEditItems.Instance == null && editorPanelItems != null) {
+            UIPanelDialogEditItems.Instance = editorPanelItems;
+        }
+#endif
+    }
+
+    void ToolkitShowEditTools() {
+#if USE_GAME_LIB_GAMES_UI
+        ResolveEditorPanels();
+
+        if (editorPanelTools != null) {
+            editorPanelTools.ShowEditorView();
+        }
+#endif
+    }
+
+    void ToolkitHideEditTools() {
+#if USE_GAME_LIB_GAMES_UI
+        if (editorPanelTools != null) {
+            editorPanelTools.HideEditorView();
+        }
+#endif
+    }
+
+    // The EDIT ASSET button lives IN the toolbar view (GameEditTools/.../GameEditAssetButton),
+    // so it is a state on the toolbar panel rather than a view of its own.
+    void ToolkitShowEditAssetButton() {
+#if USE_GAME_LIB_GAMES_UI
+        ResolveEditorPanels();
+
+        if (editorPanelTools != null) {
+            editorPanelTools.ShowAssetToolsButton();
+        }
+#endif
+    }
+
+    void ToolkitHideEditAssetButton() {
+#if USE_GAME_LIB_GAMES_UI
+        if (editorPanelTools != null) {
+            editorPanelTools.HideAssetToolsButton();
+        }
+#endif
+    }
+
+    void ToolkitApplyResetButton() {
+#if USE_GAME_LIB_GAMES_UI
+        ResolveEditorPanels();
+
+        if (editorPanelTools != null) {
+            editorPanelTools.ApplyResetButton();
+        }
+#endif
+    }
+
+    void ToolkitShowEditAsset() {
+#if USE_GAME_LIB_GAMES_UI
+        ResolveEditorPanels();
+
+        if (editorPanelAsset != null) {
+            editorPanelAsset.ShowEditorView();
+        }
+#endif
+    }
+
+    void ToolkitHideEditAsset() {
+#if USE_GAME_LIB_GAMES_UI
+        if (editorPanelAsset != null) {
+            editorPanelAsset.HideEditorView();
+        }
+#endif
+    }
+
+    void ToolkitShowDialogMeta() {
+#if USE_GAME_LIB_GAMES_UI
+        ResolveEditorPanels();
+
+        if (editorPanelMeta != null) {
+            editorPanelMeta.ShowEditorView();
+        }
+#endif
+    }
+
+    void ToolkitHideDialogMeta() {
+#if USE_GAME_LIB_GAMES_UI
+        if (editorPanelMeta != null) {
+            editorPanelMeta.HideEditorView();
+        }
+#endif
+    }
+
+    void ToolkitShowDialogItems() {
+#if USE_GAME_LIB_GAMES_UI
+        ResolveEditorPanels();
+
+        if (editorPanelItems != null) {
+            editorPanelItems.ShowEditorView();
+        }
+#endif
+    }
+
+    void ToolkitHideDialogItems() {
+#if USE_GAME_LIB_GAMES_UI
+        if (editorPanelItems != null) {
+            editorPanelItems.HideEditorView();
+        }
+#endif
+    }
+
+    // Only the panels this editor resolved (it never searches during teardown). A sheet that
+    // woke up frees its own view from its OnDisable as well; Free is idempotent.
+    //
+    // ReferenceEquals for the three UIAppPanel sheets: on a scene unload a dark sheet may already
+    // read as destroyed (Unity's ==) while its view and its toolkit-owned Messenger subscription
+    // are still live, and their Free paths touch only managed state for exactly that case. The
+    // items dialog's Free is UIPanelBase's, which is not written for a destroyed host, so it keeps
+    // the Unity test.
+    void FreeEditorToolkitViews() {
+#if USE_GAME_LIB_GAMES_UI
+        if (!ReferenceEquals(editorPanelTools, null)) {
+            editorPanelTools.FreeEditorView();
+        }
+
+        if (!ReferenceEquals(editorPanelAsset, null)) {
+            editorPanelAsset.FreeEditorView();
+        }
+
+        if (!ReferenceEquals(editorPanelMeta, null)) {
+            editorPanelMeta.FreeEditorView();
+        }
+
+        if (editorPanelItems != null) {
+            editorPanelItems.FreeEditorView();
+        }
+#endif
     }
 
     // ----------------------------------------------------------------------
