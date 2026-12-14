@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 220" width="960" height="220" role="img" aria-label="Levels and editor: Level codes, generated levels and an in-game editor.">
+<title>Levels and editor: Level codes, generated levels and an in-game editor.</title>
+<defs>
+<pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.2" fill="#ffffff" fill-opacity=".07"/></pattern>
+<radialGradient id="glow" cx="0.18" cy="0.5" r="0.45"><stop offset="0" stop-color="#b18cff" stop-opacity=".22"/><stop offset="1" stop-color="#b18cff" stop-opacity="0"/></radialGradient>
+<linearGradient id="bar" x1="0" x2="1"><stop offset="0" stop-color="#fbc743"/><stop offset=".33" stop-color="#62fb43"/><stop offset=".66" stop-color="#43e5fb"/><stop offset="1" stop-color="#ff5fa2"/></linearGradient>
+<marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10z" fill="#9aa3ad"/></marker>
+</defs>
+<rect width="960" height="220" rx="20" fill="#0d1014"/>
+<rect width="960" height="220" rx="20" fill="url(#dots)"/>
+<rect width="960" height="220" rx="20" fill="url(#glow)"/>
+<rect x="1" y="1" width="958" height="218" rx="19" fill="none" stroke="#b18cff" stroke-opacity=".3" stroke-width="2"/>
+<g transform="translate(36 20)"><rect x="10" y="10" width="220" height="160" rx="10" fill="#11161c" stroke="#b18cff" stroke-opacity=".6" stroke-width="2"/>
+  <g stroke="#9aa3ad" stroke-opacity=".25">
+    <path d="M10 50 H230 M10 90 H230 M10 130 H230 M50 10 V170 M90 10 V170 M130 10 V170 M170 10 V170 M210 10 V170"/>
+  </g>
+  <rect x="50" y="90" width="40" height="40" fill="#b18cff" fill-opacity=".35" stroke="#b18cff" stroke-width="2"/>
+  <rect x="90" y="90" width="40" height="40" fill="#b18cff" fill-opacity=".35" stroke="#b18cff" stroke-width="2"/>
+  <rect x="130" y="50" width="40" height="40" fill="#fbc743" fill-opacity=".35" stroke="#fbc743" stroke-width="2"/>
+  <circle cx="70" cy="70" r="10" fill="#62fb43"/>
+  <rect x="172" y="132" width="36" height="36" fill="none" stroke="#f4f4f2" stroke-width="2" stroke-dasharray="5 4"/>
+  <path d="M196 150 l18 18 l-6 1 l4 8 l-4 2 l-4 -8 l-5 4 z" fill="#f4f4f2"/>
+  <text x="18" y="30" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#b18cff">mission-1-4</text>
+</g>
+<text x="320" y="92" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" style="font-variant-ligatures:none" font-size="40" font-weight="700" fill="#f4f4f2">Levels and editor</text>
+<text x="322" y="132" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="20" fill="#9aa3ad">Level codes, generated levels and an in-game editor.</text>
+<rect x="322" y="156" width="104" height="26" rx="13" fill="#b18cff" fill-opacity=".12" stroke="#b18cff" stroke-opacity=".45"/>
+<text x="374" y="173" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#b18cff">level codes</text>
+<rect x="436" y="156" width="112" height="26" rx="13" fill="#b18cff" fill-opacity=".12" stroke="#b18cff" stroke-opacity=".45"/>
+<text x="492" y="173" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#b18cff">arcade waves</text>
+<rect x="558" y="156" width="104" height="26" rx="13" fill="#b18cff" fill-opacity=".12" stroke="#b18cff" stroke-opacity=".45"/>
+<text x="610" y="173" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#b18cff">drag editor</text>
+</svg>
