@@ -128,6 +128,50 @@ namespace Game.Race.Tests {
         }
 
         [Test]
+        public void FollowActionSpeedAndAir() {
+            GameFollowZoomTuning t = GameFollowZoomTuning.Defaults();
+            t.enabled = 1;
+            Assert.AreEqual(1f, GameFollowZoom.Action(1.2f, 5f, in t), 1e-6f, "speedMul / airMul 1 are off");
+            t.speedFrom = 0.5f;
+            t.speedTo = 1.1f;
+            t.speedMul = 1.1f;
+            t.airDelay = 0.2f;
+            t.airMul = 1.12f;
+            Assert.AreEqual(1f, GameFollowZoom.Action(0.5f, 0f, in t), 1e-6f, "slow: no pull-back");
+            Assert.AreEqual(1.05f, GameFollowZoom.Action(0.8f, 0f, in t), 1e-5f, "half way: smoothstep 0.5");
+            Assert.AreEqual(1.1f, GameFollowZoom.Action(1.3f, 0f, in t), 1e-6f, "boost past speedTo holds speedMul");
+            Assert.AreEqual(1.1f, GameFollowZoom.Action(-1.3f, 0f, in t), 1e-6f, "either sign");
+            Assert.AreEqual(1f, GameFollowZoom.Action(0f, 0.15f, in t), 1e-6f, "a bump under airDelay");
+            Assert.AreEqual(1.12f, GameFollowZoom.Action(0f, 0.3f, in t), 1e-6f, "in the air");
+            Assert.AreEqual(1.1f * 1.12f, GameFollowZoom.Action(1.2f, 0.3f, in t), 1e-5f, "they multiply");
+            GameFollowZoomTuning off = t;
+            off.enabled = 0;
+            Assert.AreEqual(1f, GameFollowZoom.Action(1.2f, 0.3f, in off), 1e-6f);
+        }
+
+        [Test]
+        public void FollowActionPullsBackOnAJumpAndEasesInAfter() {
+            arcade.Init(GameVehicleArcadeData.Parse(JsonMapper.ToObject("{\"code\":\"t\",\"data\":{\"tuning\":{},\"camera\":{\"mode\":\"follow\",\"followSize\":11," +
+                "\"followZoom\":{\"closeMul\":1,\"inTau\":1.5,\"outTau\":0.5,\"speedFrom\":0.5,\"speedTo\":1.1,\"speedMul\":1.1,\"airDelay\":0.2,\"airMul\":1.12}}}}")));
+            Assert.AreEqual(1.12f, arcade.config.cameraFollowZoom.airMul, 1e-6f);
+            rig.Apply(GameCameraModes.follow, arcade);
+            rig.TickFollow(1f / 60f, 0f, 0f, 0f);
+            Assert.AreEqual(11f, cam.orthographicSize, 1e-4f, "grounded and slow: followSize");
+            for (int i = 0; i < 60; i++) {
+                rig.TickFollow(1f / 60f, 0f, 0f, 0.25f + i / 60f);
+            }
+            Assert.AreEqual(1.12f, rig.followAction, 1e-6f);
+            float air = cam.orthographicSize;
+            Assert.Greater(air, 11f * (1f + 0.12f * 0.8f), "1 s airborne, outTau 0.5: past 86% of the pull-back");
+            rig.TickFollow(1f / 60f, 0f, 0f, 0f);
+            Assert.Greater(cam.orthographicSize, air - 0.05f, "landing eases in, no step");
+            for (int i = 0; i < 600; i++) {
+                rig.TickFollow(1f / 60f, 0f, 1.2f, 0f);
+            }
+            Assert.AreEqual(12.1f, cam.orthographicSize, 1e-3f, "at speed: followSize x speedMul");
+        }
+
+        [Test]
         public void NoFollowZoomBlockKeepsFollowSize() {
             arcade.Init(GameVehicleArcadeData.Parse(JsonMapper.ToObject("{\"code\":\"t\",\"data\":{\"tuning\":{},\"camera\":{\"mode\":\"follow\",\"followSize\":11}}}")));
             Assert.AreEqual(0, arcade.config.cameraFollowZoom.enabled);

@@ -218,6 +218,11 @@ public static class GameVehicleArcadeData {
         t.closeMul = Mathf.Clamp(VehicleTuningJson.Num(z, "closeMul", t.closeMul), 0.5f, 1.5f);
         t.inTau = Mathf.Max(0f, VehicleTuningJson.Num(z, "inTau", t.inTau));
         t.outTau = Mathf.Max(0f, VehicleTuningJson.Num(z, "outTau", t.outTau));
+        t.speedFrom = Mathf.Max(0f, VehicleTuningJson.Num(z, "speedFrom", t.speedFrom));
+        t.speedTo = Mathf.Max(t.speedFrom, VehicleTuningJson.Num(z, "speedTo", t.speedTo));
+        t.speedMul = Mathf.Clamp(VehicleTuningJson.Num(z, "speedMul", t.speedMul), 0.5f, 1.5f);
+        t.airDelay = Mathf.Max(0f, VehicleTuningJson.Num(z, "airDelay", t.airDelay));
+        t.airMul = Mathf.Clamp(VehicleTuningJson.Num(z, "airMul", t.airMul), 0.5f, 1.5f);
         return t;
     }
 

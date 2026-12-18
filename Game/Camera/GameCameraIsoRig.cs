@@ -44,6 +44,7 @@ public class GameCameraIsoRig : MonoBehaviour {
     public int snaps { get; private set; }    // frames that snapped, for tests and the probe
     public float followFactor { get { return followZoomFactor; } }   // density zoom factor in follow, for tests and the probe
     public float followDensity { get; private set; }
+    public float followAction { get; private set; } = 1f;   // speed + air factor in follow, for tests and the probe
 
     private Camera cam;
     private GameIsoCameraSmoothFollow follower;
@@ -80,6 +81,7 @@ public class GameCameraIsoRig : MonoBehaviour {
     private GameFollowZoomTuning followZoom = GameFollowZoomTuning.Defaults();
     private float followZoomFactor = 1f;
     private bool followZoomStarted;
+    private float followAirTime;
 
     // Adds the rig to the camera, or finds the one it has.
     public static GameCameraIsoRig Ensure(Camera cam) {
@@ -141,32 +143,49 @@ public class GameCameraIsoRig : MonoBehaviour {
             followZoom = arcade.config.cameraFollowZoom;
             followZoomFactor = 1f;
             followZoomStarted = false;
+            followAirTime = 0f;
+            followAction = 1f;
         }
     }
 
-    // One frame of the follow density zoom (GameFollowZoom): the crowd around the player from the race, nobody when
-    // the followed bike is not the race's player.
+    // One frame of the follow zoom (GameFollowZoom): the crowd around the player from the race (nobody when the followed
+    // bike is not the race's player), and the followed bike's speed and air time.
     public void TickFollow(float dt) {
 
         float density = 0f;
+        float speedRatio = 0f;
 
-        if (followArcade != null && GameRace.active && GameRace.Arcade(GameRace.playerIndex) == followArcade) {
-            density = GameRace.RivalDensity(GameRace.playerIndex, followZoom.inner, followZoom.outer);
+        if (followArcade != null) {
+
+            if (GameRace.active && GameRace.Arcade(GameRace.playerIndex) == followArcade) {
+                density = GameRace.RivalDensity(GameRace.playerIndex, followZoom.inner, followZoom.outer);
+            }
+
+            float max = followArcade.tuning.maxSpeed;
+            speedRatio = max > 1e-3f ? followArcade.speed / max : 0f;
+            bool grounded = (followArcade.state.flags & (int)VehicleFlags.grounded) != 0;
+            followAirTime = grounded ? 0f : followAirTime + Mathf.Max(0f, dt);
         }
 
-        TickFollow(dt, density);
+        TickFollow(dt, density, speedRatio, followAirTime);
     }
 
-    // The same with the density given, for tests. The first frame after Apply starts at the target (no zoom-in on a
-    // fresh round); after that the factor eases.
+    // The same with density only (grounded, standing still), for tests.
     public void TickFollow(float dt, float density) {
+        TickFollow(dt, density, 0f, 0f);
+    }
+
+    // The same with every input given, for tests. The first frame after Apply starts at the target (no zoom-in on a
+    // fresh round); after that the factor eases.
+    public void TickFollow(float dt, float density, float speedRatio, float airTime) {
 
         if (isIso || followArcade == null || followBase <= 0f || followZoom.enabled == 0) {
             return;
         }
 
         followDensity = density;
-        float target = GameFollowZoom.Target(density, in followZoom);
+        followAction = GameFollowZoom.Action(speedRatio, airTime, in followZoom);
+        float target = GameFollowZoom.Target(density, in followZoom) * followAction;
         followZoomFactor = followZoomStarted ? GameFollowZoom.Step(followZoomFactor, target, in followZoom, dt) : target;
         followZoomStarted = true;
         ApplyFollowSize(followBase * followZoomFactor);
