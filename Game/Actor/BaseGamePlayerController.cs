@@ -3749,6 +3749,12 @@ public class BaseGamePlayerController : GameActor {
         Boost();
     }
 
+    // Called each RPG update right after the player's jump values (jumpHeight, extraJumpHeight,
+    // gravity, capeFlyGravity) are written, so a game can set its own arc. Not called for the
+    // stationary world type, which has its own.
+    protected virtual void OnJumpPropertiesSet() {
+    }
+
     public virtual void InputUse() {
         // USE
 
@@ -5993,6 +5999,9 @@ public class BaseGamePlayerController : GameActor {
                     currentControllerData.thirdPersonController.walkSpeed = 40f;
                     currentControllerData.thirdPersonController.trotSpeed = 40f;
                     currentControllerData.thirdPersonController.runSpeed = 50f;
+                }
+                else {
+                    OnJumpPropertiesSet();
                 }
             }
 
