@@ -1916,6 +1916,48 @@ public class BaseGamePlayerController : GameActor {
         UpdateCharacterSounds(GameProfiles.Current.GetAudioEffectsVolume());
     }
 
+    // The footstep loop is one looped AudioSource per actor, started once in
+    // LoadCharacterAttachedSounds and then only re-pitched (pitch 0 while standing).
+    // HandleCharacterAttachedSounds carries a stop for "round not running", but it is reached
+    // through UpdateAlways, which sits behind Update's isGameRunning gate -- so that stop never
+    // ran, and every actor's loop kept playing at its last pitch through game over, results, the
+    // pause menu and back in the menus. Held here, before the gates: paused while the round is
+    // not running or is over, unpaused when it runs again (a plain Stop would never restart,
+    // because LoadCharacterAttachedSounds only plays a source it has just created).
+
+    private bool footstepsHeld = false;
+
+    public virtual void SyncFootstepsHeld() {
+
+        if (controllerData == null) {
+            return;
+        }
+
+        AudioSource source = currentControllerData.audioObjectFootstepsSource;
+
+        if (source == null) {
+            return;
+        }
+
+        bool hold = !GameConfigs.isGameRunning
+            || (GameController.isInst && GameController.Instance.isGameOver);
+
+        if (hold) {
+
+            // Every held frame, not only on the edge: a source created during the hold starts playing.
+            if (source.isPlaying) {
+                source.Pause();
+            }
+
+            footstepsHeld = true;
+        }
+        else if (footstepsHeld) {
+
+            footstepsHeld = false;
+            source.UnPause();
+        }
+    }
+
     public virtual bool isCharacterLoaded {
         get {
             return gamePlayerModelHolderModel.transform.childCount > 0;
@@ -7096,6 +7138,7 @@ public class BaseGamePlayerController : GameActor {
 
         // Before the gates: the hold matters exactly while the round is NOT running.
         SyncFollowEffectsHeld();
+        SyncFootstepsHeld();
 
         // Run only in game state
 
