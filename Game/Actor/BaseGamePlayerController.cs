@@ -3387,6 +3387,69 @@ public class BaseGamePlayerController : GameActor {
         //}
     }
 
+    // DEAD AGENT SETTLE
+    //
+    // A nav agent has no gravity: alive, the NavMeshAgent holds its height; dead, the agent is off
+    // and nothing does, so an actor killed above the ground hung there until Remove(). A game opts
+    // in; off by default, so other games are unchanged.
+
+    public static float deadAgentGravity = 40f;
+    public static float deadAgentSettleMin = .05f;
+
+    public virtual bool ShouldSettleDeadAgent() {
+        return false;
+    }
+
+    // One step of the fall. Never rises, never passes the ground.
+    public static float SettleHeight(float y, float groundY, ref float fallSpeed, float deltaTime) {
+
+        if (y <= groundY) {
+            fallSpeed = 0f;
+            return y;
+        }
+
+        fallSpeed += deadAgentGravity * deltaTime;
+
+        return Mathf.Max(groundY, y - fallSpeed * deltaTime);
+    }
+
+    public virtual void SettleDeadAgent() {
+
+        NavMeshAgent agent = currentControllerData.navMeshAgent;
+
+        if (agent == null || !gameObject.activeInHierarchy || !ShouldSettleDeadAgent()) {
+            return;
+        }
+
+        NavMeshHit hit;
+
+        if (!NavMesh.SamplePosition(transform.position, out hit, 30f, agent.areaMask)) {
+            return;
+        }
+
+        float groundY = hit.position.y + agent.baseOffset * transform.lossyScale.y;
+
+        if (transform.position.y - groundY > deadAgentSettleMin) {
+            StartCoroutine(SettleDeadAgentCo(groundY));
+        }
+    }
+
+    protected virtual IEnumerator SettleDeadAgentCo(float groundY) {
+
+        float fallSpeed = 0f;
+
+        yield return null;
+
+        // isDead goes false when the pool hands this actor out again.
+        while (isDead && transform.position.y > groundY) {
+
+            transform.position = transform.position.WithY(
+                SettleHeight(transform.position.y, groundY, ref fallSpeed, Time.deltaTime));
+
+            yield return null;
+        }
+    }
+
     public virtual void ResetPosition() {
 
         // Reset doubles as Unity's editor Reset callback, so this runs the moment the
@@ -4366,6 +4429,7 @@ public class BaseGamePlayerController : GameActor {
 
             if (!IsPlayerControlled) {
                 SetControllersState(false);
+                SettleDeadAgent();
             }
         }
 
