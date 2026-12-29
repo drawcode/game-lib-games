@@ -1916,6 +1916,48 @@ public class BaseGamePlayerController : GameActor {
         UpdateCharacterSounds(GameProfiles.Current.GetAudioEffectsVolume());
     }
 
+    // The footstep loop is one looped AudioSource per actor, started once in
+    // LoadCharacterAttachedSounds and then only re-pitched (pitch 0 while standing).
+    // HandleCharacterAttachedSounds carries a stop for "round not running", but it is reached
+    // through UpdateAlways, which sits behind Update's isGameRunning gate -- so that stop never
+    // ran, and every actor's loop kept playing at its last pitch through game over, results, the
+    // pause menu and back in the menus. Held here, before the gates: paused while the round is
+    // not running or is over, unpaused when it runs again (a plain Stop would never restart,
+    // because LoadCharacterAttachedSounds only plays a source it has just created).
+
+    private bool footstepsHeld = false;
+
+    public virtual void SyncFootstepsHeld() {
+
+        if (controllerData == null) {
+            return;
+        }
+
+        AudioSource source = currentControllerData.audioObjectFootstepsSource;
+
+        if (source == null) {
+            return;
+        }
+
+        bool hold = !GameConfigs.isGameRunning
+            || (GameController.isInst && GameController.Instance.isGameOver);
+
+        if (hold) {
+
+            // Every held frame, not only on the edge: a source created during the hold starts playing.
+            if (source.isPlaying) {
+                source.Pause();
+            }
+
+            footstepsHeld = true;
+        }
+        else if (footstepsHeld) {
+
+            footstepsHeld = false;
+            source.UnPause();
+        }
+    }
+
     public virtual bool isCharacterLoaded {
         get {
             return gamePlayerModelHolderModel.transform.childCount > 0;
@@ -3345,6 +3387,69 @@ public class BaseGamePlayerController : GameActor {
         //}
     }
 
+    // DEAD AGENT SETTLE
+    //
+    // A nav agent has no gravity: alive, the NavMeshAgent holds its height; dead, the agent is off
+    // and nothing does, so an actor killed above the ground hung there until Remove(). A game opts
+    // in; off by default, so other games are unchanged.
+
+    public static float deadAgentGravity = 40f;
+    public static float deadAgentSettleMin = .05f;
+
+    public virtual bool ShouldSettleDeadAgent() {
+        return false;
+    }
+
+    // One step of the fall. Never rises, never passes the ground.
+    public static float SettleHeight(float y, float groundY, ref float fallSpeed, float deltaTime) {
+
+        if (y <= groundY) {
+            fallSpeed = 0f;
+            return y;
+        }
+
+        fallSpeed += deadAgentGravity * deltaTime;
+
+        return Mathf.Max(groundY, y - fallSpeed * deltaTime);
+    }
+
+    public virtual void SettleDeadAgent() {
+
+        NavMeshAgent agent = currentControllerData.navMeshAgent;
+
+        if (agent == null || !gameObject.activeInHierarchy || !ShouldSettleDeadAgent()) {
+            return;
+        }
+
+        NavMeshHit hit;
+
+        if (!NavMesh.SamplePosition(transform.position, out hit, 30f, agent.areaMask)) {
+            return;
+        }
+
+        float groundY = hit.position.y + agent.baseOffset * transform.lossyScale.y;
+
+        if (transform.position.y - groundY > deadAgentSettleMin) {
+            StartCoroutine(SettleDeadAgentCo(groundY));
+        }
+    }
+
+    protected virtual IEnumerator SettleDeadAgentCo(float groundY) {
+
+        float fallSpeed = 0f;
+
+        yield return null;
+
+        // isDead goes false when the pool hands this actor out again.
+        while (isDead && transform.position.y > groundY) {
+
+            transform.position = transform.position.WithY(
+                SettleHeight(transform.position.y, groundY, ref fallSpeed, Time.deltaTime));
+
+            yield return null;
+        }
+    }
+
     public virtual void ResetPosition() {
 
         // Reset doubles as Unity's editor Reset callback, so this runs the moment the
@@ -3705,6 +3810,12 @@ public class BaseGamePlayerController : GameActor {
 
     public virtual void InputBoost() {
         Boost();
+    }
+
+    // Called each RPG update right after the player's jump values (jumpHeight, extraJumpHeight,
+    // gravity, capeFlyGravity) are written, so a game can set its own arc. Not called for the
+    // stationary world type, which has its own.
+    protected virtual void OnJumpPropertiesSet() {
     }
 
     public virtual void InputUse() {
@@ -4318,6 +4429,7 @@ public class BaseGamePlayerController : GameActor {
 
             if (!IsPlayerControlled) {
                 SetControllersState(false);
+                SettleDeadAgent();
             }
         }
 
@@ -5952,6 +6064,9 @@ public class BaseGamePlayerController : GameActor {
                     currentControllerData.thirdPersonController.trotSpeed = 40f;
                     currentControllerData.thirdPersonController.runSpeed = 50f;
                 }
+                else {
+                    OnJumpPropertiesSet();
+                }
             }
 
             if (currentControllerData.gamePlayerControllerAnimation != null) {
@@ -7096,6 +7211,7 @@ public class BaseGamePlayerController : GameActor {
 
         // Before the gates: the hold matters exactly while the round is NOT running.
         SyncFollowEffectsHeld();
+        SyncFootstepsHeld();
 
         // Run only in game state
 
