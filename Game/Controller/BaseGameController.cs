@@ -3413,6 +3413,17 @@ public class BaseGameController : GameObjectTimerBehavior {
         StartCoroutine(processLevelStatsCo());
     }
 
+    // The round's win or loss total. A game with another idea of a win (a race place) overrides it.
+    public virtual void processLevelWinLoss() {
+
+        if (runtimeData.localPlayerWin) {
+            GamePlayerProgress.Instance.SetStatTotal(GameStatCodes.wins, 1f);
+        }
+        else {
+            GamePlayerProgress.Instance.SetStatTotal(GameStatCodes.losses, 1f);
+        }
+    }
+
     IEnumerator processLevelStatsCo() {
 
         // END OF LEVEL PROCESSING WHILE SETTING UP RESULTS
@@ -3436,12 +3447,7 @@ public class BaseGameController : GameObjectTimerBehavior {
 
         // WINS / LOSSES
 
-        if (runtimeData.localPlayerWin) {
-            GamePlayerProgress.Instance.SetStatTotal(GameStatCodes.wins, 1f);
-        }
-        else {
-            GamePlayerProgress.Instance.SetStatTotal(GameStatCodes.losses, 1f);
-        }
+        processLevelWinLoss();
 
         // HANDLE RPG
 
