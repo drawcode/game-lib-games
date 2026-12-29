@@ -10,8 +10,13 @@ using UnityEngine;
 //   so riders coming in from the edge are seen).
 // - enabled 0 (no data.camera.followZoom block) keeps the factor at 1: the size is followSize as before.
 //
+// - Action (iter34 item 4, F6): speed and air pull the camera back to win look-ahead. speed / maxSpeed past speedFrom
+//   smoothsteps the factor up to speedMul at speedTo (above 1 = boost); airborne longer than airDelay seconds multiplies
+//   airMul. Both multiply the density target, so one target eases with the same taus (out quick on take-off, in slow
+//   after landing). speedMul / airMul 1 (the defaults) are off.
+//
 // Pure and static so tests drive it without a scene; GameCameraIsoRig owns the camera and is the one writer of the
-// follow size. A later factor (speed, jumps) multiplies the same target rather than writing the size itself.
+// follow size.
 public struct GameFollowZoomTuning {
 
     public int enabled;
@@ -21,6 +26,11 @@ public struct GameFollowZoomTuning {
     public float closeMul;   // factor with no rival near
     public float inTau;      // seconds, while the factor falls (pull in)
     public float outTau;     // seconds, while the factor rises (pull out)
+    public float speedFrom;  // speed / maxSpeed where the speed pull-back starts
+    public float speedTo;    // speed / maxSpeed where it reaches speedMul
+    public float speedMul;   // factor at speedTo and above (1 = off)
+    public float airDelay;   // seconds airborne before the air pull-back (skips small bumps)
+    public float airMul;     // factor while airborne past airDelay (1 = off)
 
     public static GameFollowZoomTuning Defaults() {
         GameFollowZoomTuning t = new GameFollowZoomTuning();
@@ -31,6 +41,11 @@ public struct GameFollowZoomTuning {
         t.closeMul = 0.88f;
         t.inTau = 1.5f;
         t.outTau = 0.5f;
+        t.speedFrom = 0.5f;
+        t.speedTo = 1.1f;
+        t.speedMul = 1f;
+        t.airDelay = 0.2f;
+        t.airMul = 1f;
         return t;
     }
 }
@@ -61,6 +76,28 @@ public static class GameFollowZoom {
 
         float k = t.full > 1e-4f ? Mathf.Clamp01(density / t.full) : 1f;
         return Mathf.Lerp(t.closeMul, 1f, k);
+    }
+
+    // The speed and air factor. speedRatio = speed / maxSpeed (any sign); airTime = seconds since the bike left the
+    // ground (0 when grounded).
+    public static float Action(float speedRatio, float airTime, in GameFollowZoomTuning t) {
+
+        if (t.enabled == 0) {
+            return 1f;
+        }
+
+        float f = 1f;
+
+        if (t.speedMul != 1f && t.speedTo > t.speedFrom) {
+            float x = Mathf.Clamp01((Mathf.Abs(speedRatio) - t.speedFrom) / (t.speedTo - t.speedFrom));
+            f *= Mathf.Lerp(1f, t.speedMul, x * x * (3f - 2f * x));
+        }
+
+        if (t.airMul != 1f && airTime > t.airDelay) {
+            f *= t.airMul;
+        }
+
+        return f;
     }
 
     // Moves factor toward target by dt; frame-rate independent.

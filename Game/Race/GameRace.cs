@@ -58,6 +58,7 @@ public static class GameRace {
     public static string playerVehicleOverride;     // career: the player's vehicle code alone (the AI keep theirs); null or empty = off
     public static string defaultVehicleCode = "vehicle-bike-dirt-1";   // when the rules name none
     public static string playerName = "Player";
+    public static float stallRespawn;               // seconds an AI rider may go without getting further before it is respawned; 0 = never
     public static bool ghostEnabled;                // the time trial chases the player's best ghost (a race with no AI riders does too)
     public static Action<int> onAfterStep;          // after the race rules each step (ghosts, probes); the stepper's step count
 
@@ -106,6 +107,8 @@ public static class GameRace {
     private static int[] stuntBailSeg;      // per racer: the segment a stunt bail landed on, -1 = not a stunt bail
     private static int[] missSteps;
     private static int[] offSteps;
+    private static float[] stallBest;       // per racer: the furthest progress so far, and the steps since it last grew
+    private static int[] stallSteps;
     private static float[] lapTimes;
     private static int lapTimesPerRacer;
     private static string[] racerCodes;
@@ -142,6 +145,7 @@ public static class GameRace {
         ghostEnabled = false;
         defaultVehicleCode = "vehicle-bike-dirt-1";
         playerName = "Player";
+        stallRespawn = 0f;
         onAfterStep = null;
         Clear();
         active = false;
@@ -346,6 +350,7 @@ public static class GameRace {
 
             RaceProgress.Init(track, out racers[i], arcade.state.position);
             prev[i] = arcade.state.position;
+            stallBest[i] = racers[i].progress;
             RaceProjection pr;
             track.Project(prev[i], racers[i].seg, out pr);
             lateral[i] = pr.lateral;
@@ -409,6 +414,8 @@ public static class GameRace {
 
         missSteps = new int[n];
         offSteps = new int[n];
+        stallBest = new float[n];
+        stallSteps = new int[n];
         lapTimesPerRacer = Mathf.Max(1, rules.laps);
         lapTimes = new float[n * lapTimesPerRacer];
         int pairs = Mathf.Max(1, n * (n - 1) / 2);
@@ -448,12 +455,25 @@ public static class GameRace {
     private static void BeginCountdown() {
 
         countdownWanted = false;
-        session.Begin();
+
+        // A countdown of 0 goes at once: GO comes from Begin, not from a later Step.
+        if ((session.Begin() & (int)RaceSessionEvents.go) != 0) {
+            Go();
+        }
 
         for (int i = 0; i < racerCount; i++) {
             if (i != playerIndex && mounts[i] != null && mounts[i].riderSeat != null) {
                 mounts[i].riderSeat.enabled = true;
             }
+        }
+    }
+
+    private static void Go() {
+
+        raceStep = 0;
+
+        for (int i = 0; i < racerCount; i++) {
+            arcades[i].hold = false;
         }
     }
 
@@ -514,6 +534,8 @@ public static class GameRace {
         stuntBailSeg = null;
         missSteps = null;
         offSteps = null;
+        stallBest = null;
+        stallSteps = null;
         lapTimes = null;
         pairA = null;
         pairB = null;
@@ -580,11 +602,7 @@ public static class GameRace {
         int ev = session.Step();
 
         if ((ev & (int)RaceSessionEvents.go) != 0) {
-            raceStep = 0;
-
-            for (int i = 0; i < racerCount; i++) {
-                arcades[i].hold = false;
-            }
+            Go();
         }
         else if (raceStep >= 0 && (session.state == RaceSession.running || session.state == RaceSession.finishing)) {
             raceStep++;
@@ -781,9 +799,39 @@ public static class GameRace {
         return true;
     }
 
+    // True once `progress` has not grown by stallMin metres for `limitSteps` steps; the count then starts over.
+    // limitSteps 0 = never. Pure: it only edits the two counters.
+    public static bool Stalled(ref float best, ref int steps, float progress, int limitSteps) {
+
+        if (limitSteps <= 0) {
+            return false;
+        }
+
+        if (progress > best + stallMin) {
+            best = progress;
+            steps = 0;
+            return false;
+        }
+
+        if (++steps < limitSteps) {
+            return false;
+        }
+
+        steps = 0;
+        return true;
+    }
+
+    private const float stallMin = 1f;
+
     private static void StepRacer(int i) {
 
         if (Finished(i)) {
+
+            // Its race is over, but it still rides: one that falls off is put back on the line, its place untouched.
+            if (arcades[i].state.position.y < lowestY - rules.fallDepth) {
+                PlaceOnTrack(i, racers[i].s);
+            }
+
             return;
         }
 
@@ -855,6 +903,11 @@ public static class GameRace {
             respawn = true;
         }
 
+        // An AI rider wedged on the course would keep the race open for good.
+        if (i != playerIndex && Stalled(ref stallBest[i], ref stallSteps[i], racers[i].progress, Mathf.RoundToInt(stallRespawn * RaceSession.stepsPerSecond))) {
+            respawn = true;
+        }
+
         if (respawn) {
             Respawn(i);
         }
@@ -876,22 +929,7 @@ public static class GameRace {
                 RaceProgress.Respawn(track, ref racers[i]);
             }
 
-            float s = racers[i].s;
-            Vector3 p = UnityFrame.ToUnity(track.PointAt(s));
-            Vector3 t = UnityFrame.ToUnity(track.TangentAt(s));
-            t.y = 0f;
-            t = t.sqrMagnitude > 1e-8f ? t.normalized : Vector3.forward;
-
-            // Another rider on the spot (bumped together, respawned together): slide sideways, inside the track.
-            Vector3 right = Vector3.Cross(Vector3.up, t);
-            float half = track.WidthAt(s) * 0.5f;
-
-            for (int k = 0; k < spreadFractions.Length && SpotTaken(i, p); k++) {
-                p = UnityFrame.ToUnity(track.PointAt(s)) + right * (half * spreadFractions[k]);
-            }
-
-            a.ResetAt(p + Vector3.up * rules.respawnLift,
-                Quaternion.LookRotation(t.sqrMagnitude > 1e-8f ? t : Vector3.forward, Vector3.up));
+            PlaceOnTrack(i, racers[i].s);
         }
 
         if (i == playerIndex) {
@@ -904,10 +942,32 @@ public static class GameRace {
         stuntBailSeg[i] = -1;
         missSteps[i] = 0;
         offSteps[i] = 0;
+        stallBest[i] = racers[i].progress;
+        stallSteps[i] = 0;
 
         if (drivers[i] != null) {
             drivers[i].ResetMemory();
         }
+    }
+
+    // The bike at arc length s, facing along the track, beside another rider who already stands there.
+    private static void PlaceOnTrack(int i, float s) {
+
+        Vector3 p = UnityFrame.ToUnity(track.PointAt(s));
+        Vector3 t = UnityFrame.ToUnity(track.TangentAt(s));
+        t.y = 0f;
+        t = t.sqrMagnitude > 1e-8f ? t.normalized : Vector3.forward;
+
+        // Another rider on the spot (bumped together, respawned together): slide sideways, inside the track.
+        Vector3 right = Vector3.Cross(Vector3.up, t);
+        float half = track.WidthAt(s) * 0.5f;
+
+        for (int k = 0; k < spreadFractions.Length && SpotTaken(i, p); k++) {
+            p = UnityFrame.ToUnity(track.PointAt(s)) + right * (half * spreadFractions[k]);
+        }
+
+        arcades[i].ResetAt(p + Vector3.up * rules.respawnLift,
+            Quaternion.LookRotation(t.sqrMagnitude > 1e-8f ? t : Vector3.forward, Vector3.up));
     }
 
     // Puts a racer whose stunt bail landed on segment `landingSeg` on the next track node past it, so a jump that bails
