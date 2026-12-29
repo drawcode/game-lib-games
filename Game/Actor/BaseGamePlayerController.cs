@@ -2779,6 +2779,13 @@ public class BaseGamePlayerController : GameActor {
             return false;
         }
 
+        // A mode with sides: contact and melee follow the same rule as weapons.
+        if (GameDamageManager.allowDamage != null
+            && currentGamePlayer != otherGamePlayer
+            && !GameDamageManager.allowDamage(currentGamePlayer, otherGamePlayer)) {
+            return false;
+        }
+
         if (currentGamePlayer.isDead || otherGamePlayer.isDead) {
             return false;
         }
@@ -3051,7 +3058,7 @@ public class BaseGamePlayerController : GameActor {
             if (gameDamageManager != null) {
                 // todo lookup projectile and power to subtract.                    
                 float projectilePower = 3;
-                gameDamageManager.ApplyDamage(projectilePower);
+                gameDamageManager.ApplyDamage(projectilePower, GameDamageManager.AttackerOf(other));
             }
         }
     }
