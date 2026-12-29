@@ -136,6 +136,43 @@ public class GameDamageManager : MonoBehaviour {
         }
     }
 
+    // Who may hurt whom, (attacker, victim), for a mode with sides. Null (every game that does not set it)
+    // keeps the rules below: the player is immune and sidekicks take a tenth. Set, it alone decides, and
+    // every actor it lets through takes the same damage, the player included. The attacker is null when the
+    // source of a hit is unknown. Set it for a round and clear it after.
+    public static System.Func<GamePlayerController, GamePlayerController, bool> allowDamage = null;
+
+    // The actor behind a projectile or an emitter: its launcher's owner, else the actor above it.
+    public static GamePlayerController AttackerOf(GameObject source) {
+
+        if (source == null) {
+            return null;
+        }
+
+        GameDamageBase damageBase = source.GetComponent<GameDamageBase>();
+
+        if (damageBase != null && damageBase.gamePlayerController != null) {
+            return damageBase.gamePlayerController;
+        }
+
+        return source.GetComponentInParent<GamePlayerController>();
+    }
+
+    public void ApplyDamage(float damage, GamePlayerController attacker) {
+
+        if (allowDamage == null || gamePlayerController == null) {
+            ApplyDamage(damage);
+            return;
+        }
+
+        if (!GameConfigs.isGameRunning || gamePlayerController.isDead
+            || !allowDamage(attacker, gamePlayerController)) {
+            return;
+        }
+
+        gamePlayerController.Hit(damage / 10f);
+    }
+
     public void ApplyDamage(float damage) {
 
         if (!GameConfigs.isGameRunning) {
@@ -210,7 +247,7 @@ public class GameDamageManager : MonoBehaviour {
         // flame thrower did literally nothing to an enemy it was pointed at. ApplyDamage already
         // routes an actor hit through gamePlayerController.Hit and applies the friendly-fire
         // reduction, so both cases go through the same door.
-        ApplyDamage(GameDamageDirector.ParticleDamageAtDistance(distance));
+        ApplyDamage(GameDamageDirector.ParticleDamageAtDistance(distance), AttackerOf(other));
     }
 
 }

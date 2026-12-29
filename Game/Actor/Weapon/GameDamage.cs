@@ -175,7 +175,7 @@ public class GameDamage : GameDamageBase {
                     return;
                 }
             }
-            damageManage.ApplyDamage(Damage);
+            damageManage.ApplyDamage(Damage, gamePlayerController);
         }
     }
 
