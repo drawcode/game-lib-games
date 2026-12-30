@@ -92,6 +92,13 @@ public static class GameInputActions {
             return;
         }
 
+        if (GameInputBindings.enabled) {
+            if (GameInputBindings.read == null) GameInputBindings.read = key => PlayerPrefs.GetString(key, "");
+            if (GameInputBindings.write == null) GameInputBindings.write = KeepText;
+            GameInputBindings.changed = h.unityInput.WatchMap;
+            GameInputBindings.Use(def);
+        }
+
         ActionMap m = new ActionMap(def);
         m.SetSetActive(setGameplay, true);
         h.unityInput.WatchMap(def);
@@ -107,6 +114,11 @@ public static class GameInputActions {
         touchAimBound = IsBound(def, controlTouchAim);
         fireDefined = IsDefined(def, actionFire);
         skillDefined = IsDefined(def, actionSkill);
+    }
+
+    private static void KeepText(string key, string text) {
+        PlayerPrefs.SetString(key, text);
+        PlayerPrefs.Save();
     }
 
     private static bool IsDefined(ActionMapDef def, string actionId) {
